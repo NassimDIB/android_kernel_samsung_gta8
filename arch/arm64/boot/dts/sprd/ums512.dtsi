@@ -2601,13 +2601,16 @@
 			 * /sys/class/thermal of its 4.14 kernel): one zone on the
 			 * hottest SoC sensor, run by the power allocator, which
 			 * starts at 70 degrees and regulates at 85. The vendor
+			 * device tree says 5800 mW of sustainable power, but its
+			 * running system uses 3000, which also regulates best
+			 * here. The vendor
 			 * also lists its cluster cooling and the GPU; the GPU has
 			 * no power model here, so it keeps its own trip above.
 			 */
 			soc-thmzone {
 				polling-delay-passive = <100>;
 				polling-delay = <1000>;
-				sustainable-power = <5800>;
+				sustainable-power = <3000>;
 
 				thermal-sensors = <&soc_thm 0>;
 
