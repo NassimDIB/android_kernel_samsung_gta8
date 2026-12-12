@@ -495,6 +495,14 @@ config SPRD_THERMAL
 	  Support for the Spreadtrum thermal sensor driver in the Linux thermal
 	  framework.
 
+config SPRD_VIRTUAL_THERMAL
+	bool "Virtual thermal sensor on Unisoc SoCs"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on THERMAL_OF
+	help
+	  Thermal sensor reporting the hottest of a set of thermal zones,
+	  used to run a single SoC wide thermal zone like the vendor kernels.
+
 config KHADAS_MCU_FAN_THERMAL
 	tristate "Khadas MCU controller FAN cooling support"
 	depends on OF
