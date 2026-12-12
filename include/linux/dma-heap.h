@@ -104,6 +104,9 @@ struct dma_heap *dma_heap_add(const struct dma_heap_export_info *exp_info);
  */
 #define DMA_HEAP_OPS_EXT_FLAG 1UL
 
+struct dma_buf *dma_heap_kernel_alloc(const char *name, size_t len,
+				      u32 fd_flags, u64 heap_flags);
+
 /**
  * dma_heap_add_ext() - adds a heap with extended ops to dmabuf heaps
  * @exp_info: extended export information needed to register this heap

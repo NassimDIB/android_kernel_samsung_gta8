@@ -114,6 +114,7 @@ obj-$(CONFIG_CHARGER_CROS_USBPD)	+= cros_usbpd-charger.o
 obj-$(CONFIG_CHARGER_CROS_PCHG)	+= cros_peripheral_charger.o
 obj-$(CONFIG_CHARGER_SC2731)	+= sc2731_charger.o
 obj-$(CONFIG_FUEL_GAUGE_SC27XX)	+= sc27xx_fuel_gauge.o
+obj-$(CONFIG_GTA8_FGU_RO)	+= gta8_fgu_ro.o
 obj-$(CONFIG_FUEL_GAUGE_STC3117)       += stc3117_fuel_gauge.o
 obj-$(CONFIG_CHARGER_UCS1002)	+= ucs1002_power.o
 obj-$(CONFIG_CHARGER_BD99954)	+= bd99954-charger.o
@@ -125,3 +126,38 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
 obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
 obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
 obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+
+# gta8_fgu_ro must stay read-only: besides the poisoned write API in the
+# source, the build fails if its object references anything of regmap, regcache,
+# SPI, ADI, IIO or nvmem other than regmap_read() and dev_get_regmap(), an
+# interrupt request, or anything of the power supply class other than what it
+# takes to register a supply and to signal a change.
+gta8_ro_bus := ' (_|devm_)*(regmap|regcache|spi|sprd_adi|iio|nvmem)_'
+gta8_ro_irq := ' (_|devm_)*request_[a-z_]*irq$$'
+gta8_ro_psy := ' (_|devm_)*power_supply_'
+gta8_ro_bus_ok := ' (regmap_read|dev_get_regmap)$$'
+gta8_ro_psy_ok := ' (devm_power_supply_register|power_supply_changed|power_supply_get_drvdata)$$'
+
+quiet_cmd_gta8_rochk = ROCHK   $<
+      cmd_gta8_rochk = \
+	if $(NM) -u $< | grep -E $(gta8_ro_bus) | \
+	   grep -vE $(gta8_ro_bus_ok); then \
+		echo >&2 "$<: only regmap_read and dev_get_regmap are allowed"; \
+		exit 1; \
+	fi; \
+	if $(NM) -u $< | grep -E $(gta8_ro_irq); then \
+		echo >&2 "$<: no interrupt may be requested"; \
+		exit 1; \
+	fi; \
+	if $(NM) -u $< | grep -E $(gta8_ro_psy) | \
+	   grep -vE $(gta8_ro_psy_ok); then \
+		echo >&2 "$<: power supply symbol not allowed"; \
+		exit 1; \
+	fi; \
+	$(NM) -u $< | grep -E $(gta8_ro_bus_ok)'|'$(gta8_ro_psy_ok) > $@
+
+$(obj)/gta8_fgu_ro.rochk: $(obj)/gta8_fgu_ro.o FORCE
+	$(call if_changed,gta8_rochk)
+
+targets += gta8_fgu_ro.rochk
+always-$(CONFIG_GTA8_FGU_RO) += gta8_fgu_ro.rochk

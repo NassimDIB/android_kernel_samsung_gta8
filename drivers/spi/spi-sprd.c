@@ -87,6 +87,7 @@
 #define SPRD_SPI_ONLY_RECV_MASK		GENMASK(8, 0)
 
 /* Bits & mask definition for register SPI_INT_CLR */
+#define SPRD_SPI_ALL_INT_CLR		(GENMASK(9, 8) | GENMASK(5, 0))
 #define SPRD_SPI_RX_END_INT_CLR		BIT(9)
 #define SPRD_SPI_TX_END_INT_CLR		BIT(8)
 
@@ -187,7 +188,12 @@ static u32 sprd_spi_transfer_max_timeout(struct sprd_spi *ss,
 	u32 interval_time_us = DIV_ROUND_UP(interval_cycle * USEC_PER_SEC,
 					    ss->src_clk);
 
-	return total_time_us + interval_time_us;
+	/*
+	 * The polling loops below may be delayed by scheduling and the controller
+	 * needs some extra cycles around each FIFO burst, so keep a generous
+	 * margin over the theoretical transmission time.
+	 */
+	return max_t(u32, (total_time_us + interval_time_us) * 8, 5 * USEC_PER_MSEC);
 }
 
 static int sprd_spi_wait_for_tx_end(struct sprd_spi *ss, struct spi_transfer *t)
@@ -199,18 +205,19 @@ static int sprd_spi_wait_for_tx_end(struct sprd_spi *ss, struct spi_transfer *t)
 	ret = readl_relaxed_poll_timeout(ss->base + SPRD_SPI_INT_RAW_STS, val,
 					 val & SPRD_SPI_TX_END_IRQ, 0, us);
 	if (ret) {
-		dev_err(ss->dev, "SPI error, spi send timeout!\n");
+		dev_err(ss->dev, "SPI error, spi send timeout! (len %u, %u us, raw 0x%x)\n", t->len, us, val);
 		return ret;
 	}
 
 	ret = readl_relaxed_poll_timeout(ss->base + SPRD_SPI_STS2, val,
 					 !(val & SPRD_SPI_TX_BUSY), 0, us);
 	if (ret) {
-		dev_err(ss->dev, "SPI error, spi busy timeout!\n");
+		dev_err(ss->dev, "SPI error, spi busy timeout! (len %u, %u us, sts2 0x%x)\n", t->len, us, val);
 		return ret;
 	}
 
-	writel_relaxed(SPRD_SPI_TX_END_INT_CLR, ss->base + SPRD_SPI_INT_CLR);
+	writel_relaxed(SPRD_SPI_TX_END_INT_CLR | SPRD_SPI_RX_END_INT_CLR,
+		       ss->base + SPRD_SPI_INT_CLR);
 
 	return 0;
 }
@@ -224,11 +231,12 @@ static int sprd_spi_wait_for_rx_end(struct sprd_spi *ss, struct spi_transfer *t)
 	ret = readl_relaxed_poll_timeout(ss->base + SPRD_SPI_INT_RAW_STS, val,
 					 val & SPRD_SPI_RX_END_IRQ, 0, us);
 	if (ret) {
-		dev_err(ss->dev, "SPI error, spi rx timeout!\n");
+		dev_err(ss->dev, "SPI error, spi rx timeout! (len %u, %u us, raw 0x%x)\n", t->len, us, val);
 		return ret;
 	}
 
-	writel_relaxed(SPRD_SPI_RX_END_INT_CLR, ss->base + SPRD_SPI_INT_CLR);
+	writel_relaxed(SPRD_SPI_TX_END_INT_CLR | SPRD_SPI_RX_END_INT_CLR,
+		       ss->base + SPRD_SPI_INT_CLR);
 
 	return 0;
 }
@@ -407,7 +415,7 @@ static int sprd_spi_txrx_bufs(struct spi_device *sdev, struct spi_transfer *t)
 	while (trans_len) {
 		len = trans_len > SPRD_SPI_FIFO_SIZE ? SPRD_SPI_FIFO_SIZE :
 			trans_len;
-		if (ss->trans_mode & SPRD_SPI_TX_MODE) {
+		if (ss->trans_mode == SPRD_SPI_TX_MODE) {
 			sprd_spi_set_tx_length(ss, len);
 			write_size += ss->write_bufs(ss, len);
 
@@ -419,7 +427,9 @@ static int sprd_spi_txrx_bufs(struct spi_device *sdev, struct spi_transfer *t)
 				sprd_spi_tx_req(ss);
 
 			ret = sprd_spi_wait_for_tx_end(ss, t);
-		} else {
+			if (ret)
+				goto complete;
+		} else if (ss->trans_mode == SPRD_SPI_RX_MODE) {
 			sprd_spi_set_rx_length(ss, len);
 
 			/*
@@ -432,13 +442,22 @@ static int sprd_spi_txrx_bufs(struct spi_device *sdev, struct spi_transfer *t)
 				write_size += ss->write_bufs(ss, len);
 
 			ret = sprd_spi_wait_for_rx_end(ss, t);
-		}
+			if (ret)
+				goto complete;
 
-		if (ret)
-			goto complete;
-
-		if (ss->trans_mode & SPRD_SPI_RX_MODE)
 			read_size += ss->read_bufs(ss, len);
+		} else {
+			/* The SPI device is used for both TX and RX mode.*/
+			sprd_spi_set_tx_length(ss, len);
+			sprd_spi_set_rx_length(ss, len);
+			write_size += ss->write_bufs(ss, len);
+
+			ret = sprd_spi_wait_for_rx_end(ss, t);
+			if (ret)
+				goto complete;
+
+			read_size += ss->read_bufs(ss, len);
+		}
 
 		trans_len -= len;
 	}
@@ -587,6 +606,8 @@ static int sprd_spi_dma_txrx_bufs(struct spi_device *sdev,
 	if (ss->trans_mode & SPRD_SPI_TX_MODE) {
 		write_size = sprd_spi_dma_tx_config(ss, t);
 		sprd_spi_set_tx_length(ss, trans_len);
+		if (ss->trans_mode & SPRD_SPI_RX_MODE)
+			sprd_spi_set_rx_length(ss, trans_len);
 
 		/*
 		 * For our 3 wires mode or dual TX line mode, we need
@@ -667,7 +688,7 @@ static int sprd_spi_init_hw(struct sprd_spi *ss, struct spi_transfer *t)
 	u16 word_delay, interval;
 	u32 val;
 
-	if (d->unit != SPI_DELAY_UNIT_SCK)
+	if (d->value != 0 && d->unit != SPI_DELAY_UNIT_SCK)
 		return -EINVAL;
 
 	val = readl_relaxed(ss->base + SPRD_SPI_CTL0);
@@ -707,6 +728,14 @@ static int sprd_spi_init_hw(struct sprd_spi *ss, struct spi_transfer *t)
 		val &= ~SPRD_SPI_DATA_LINE2_EN;
 
 	writel_relaxed(val, ss->base + SPRD_SPI_CTL7);
+
+	/*
+	 * Clear the raw interrupt status left over from the previous transfer.
+	 * A full duplex transfer only waits for the RX end event, so its TX end
+	 * status may still be pending and would otherwise complete the next TX
+	 * only transfer before any data has been shifted out.
+	 */
+	writel_relaxed(SPRD_SPI_ALL_INT_CLR, ss->base + SPRD_SPI_INT_CLR);
 
 	return 0;
 }
@@ -939,6 +968,7 @@ static int sprd_spi_probe(struct platform_device *pdev)
 	sctlr->dev.of_node = pdev->dev.of_node;
 	sctlr->mode_bits = SPI_CPOL | SPI_CPHA | SPI_3WIRE | SPI_TX_DUAL;
 	sctlr->bus_num = pdev->id;
+	sctlr->num_chipselect = 4;
 	sctlr->set_cs = sprd_spi_chipselect;
 	sctlr->transfer_one = sprd_spi_transfer_one;
 	sctlr->can_dma = sprd_spi_can_dma;

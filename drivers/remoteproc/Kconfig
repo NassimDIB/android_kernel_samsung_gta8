@@ -298,6 +298,46 @@ config RCAR_REMOTEPROC
 	  This can be either built-in or a loadable module.
 	  If compiled as module (M), the module name is rcar_rproc.
 
+config SPRD_REMOTEPROC_COMMON
+	tristate
+
+config SPRD_MODEM_REMOTEPROC
+	tristate "Unisoc integrated modem processor support"
+	depends on ARCH_SPRD || COMPILE_TEST
+	select SPRD_REMOTEPROC_COMMON
+	help
+	  Say y here to support the integrated modem processor (also
+	  known as PUBCP) found on Spreadtrum/Unisoc SoCs.
+
+config SPRD_PMSYS_REMOTEPROC
+	tristate "Unisoc PMSYS remoteproc support"
+	depends on ARCH_SPRD || COMPILE_TEST
+	select SPRD_REMOTEPROC_COMMON
+	help
+	  Say y here to support the PMSYS remote processor found on
+	  Spreadtrum/Unisoc SoCs.
+
+config SPRD_PMIC_PROC_LOADER
+	bool "Unisoc /proc/pmic pm_sys loader interface"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on PROC_FS && OF_RESERVED_MEM
+	depends on RPMSG_SPRD_SIPC=y || RPMSG_SPRD_SIPC=n
+	help
+	  Say y here to provide the /proc/pmic files the vendor loader uses
+	  to copy the pm_sys (CM4 sensor hub) image on boards where the
+	  secure world verifies the image and controls the coprocessor
+	  reset. The driver only copies data into the reserved region while
+	  explicitly armed; it never touches a reset register. It can be
+	  disabled at boot with sprd_pmic_proc.disable=1.
+
+config SPRD_WCN_REMOTEPROC
+	tristate "Unisoc wireless connectivity processor support"
+	depends on ARCH_SPRD || COMPILE_TEST
+	select SPRD_REMOTEPROC_COMMON
+	help
+	  Say y here to support the integrated WCN processor found on
+	  Spreadtrum/Unisoc SoCs.
+
 config ST_REMOTEPROC
 	tristate "ST remoteproc support"
 	depends on ARCH_STI

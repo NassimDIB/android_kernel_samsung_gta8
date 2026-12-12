@@ -281,7 +281,8 @@ static void txstate(struct musb *musb, struct musb_request *req)
 
 		/* MUSB_TXCSR_P_ISO is still set correctly */
 
-		if (musb_dma_inventra(musb) || musb_dma_ux500(musb)) {
+		if (musb_dma_inventra(musb) || musb_dma_ux500(musb) ||
+		    musb_dma_sprd(musb)) {
 			if (request_size < musb_ep->packet_sz)
 				musb_ep->dma->desired_mode = 0;
 			else
@@ -551,6 +552,33 @@ static void rxstate(struct musb *musb, struct musb_request *req)
 	if (csr & MUSB_RXCSR_P_SENDSTALL) {
 		musb_dbg(musb, "%s stalling, RXCSR %04x",
 		    musb_ep->end_point.name, csr);
+		return;
+	}
+
+	if (musb_dma_sprd(musb) && is_buffer_mapped(req)) {
+		struct dma_controller	*c = musb->dma_controller;
+		struct dma_channel	*channel = musb_ep->dma;
+
+		/*
+		 * The endpoint stays in DMA mode between requests, so this
+		 * write only happens once. RXPKTRDY is written as 1 (no
+		 * change): writing back the value read above would discard a
+		 * packet that arrived in between.
+		 */
+		if ((csr & (MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAMODE |
+			    MUSB_RXCSR_DMAENAB)) !=
+		    (MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAMODE |
+		     MUSB_RXCSR_DMAENAB)) {
+			csr |= MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAMODE |
+				MUSB_RXCSR_DMAENAB | MUSB_RXCSR_P_WZC_BITS;
+			musb_writew(epio, MUSB_RXCSR, csr);
+		}
+
+		c->channel_program(channel,
+				   musb_ep->packet_sz,
+				   0,
+				   request->dma + request->actual,
+				   request->length - request->actual);
 		return;
 	}
 
@@ -848,11 +876,19 @@ void musb_g_rx(struct musb *musb, u8 epnum)
 	}
 
 	if (dma && (csr & MUSB_RXCSR_DMAENAB)) {
-		csr &= ~(MUSB_RXCSR_AUTOCLEAR
-				| MUSB_RXCSR_DMAENAB
-				| MUSB_RXCSR_DMAMODE);
-		musb_writew(epio, MUSB_RXCSR,
-			MUSB_RXCSR_P_WZC_BITS | csr);
+		/*
+		 * The Unisoc DMA engine unloads short packets itself; leave
+		 * the endpoint in DMA mode so that a packet arriving before
+		 * the next request is armed waits for the channel instead of
+		 * raising a PIO interrupt.
+		 */
+		if (!musb_dma_sprd(musb)) {
+			csr &= ~(MUSB_RXCSR_AUTOCLEAR
+					| MUSB_RXCSR_DMAENAB
+					| MUSB_RXCSR_DMAMODE);
+			musb_writew(epio, MUSB_RXCSR,
+				MUSB_RXCSR_P_WZC_BITS | csr);
+		}
 
 		request->actual += musb_ep->dma->actual_len;
 
@@ -1169,6 +1205,14 @@ void musb_ep_restart(struct musb *musb, struct musb_request *req)
 	musb_ep_select(musb->mregs, req->epnum);
 	if (req->tx) {
 		txstate(musb, req);
+	} else if (musb_dma_sprd(musb) && is_buffer_mapped(req)) {
+		/*
+		 * The channel reads the FIFO until a short packet. Arm it
+		 * before the host sends anything: if it is only programmed
+		 * from the RX interrupt, two packets already sitting in the
+		 * double-buffered FIFO are delivered as one transfer.
+		 */
+		rxstate(musb, req);
 	} else {
 		csr = musb_readw(epio, MUSB_RXCSR);
 		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;

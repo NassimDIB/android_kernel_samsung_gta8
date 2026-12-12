@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2025 Otto Pflüger
+ */
+
+#include <linux/dma-mapping.h>
+#include <linux/kthread.h>
+#include <linux/mailbox/sprd-mailbox.h>
+#include <linux/mailbox_client.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_device.h>
+#include <linux/of_platform.h>
+#include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
+#include <linux/xarray.h>
+
+#include "sprd_sipc.h"
+
+#define SIPC_OPEN_CHECK_DELAY	(10 * HZ)
+
+static int skip_channels[16];
+static int skip_channels_count;
+module_param_array(skip_channels, int, &skip_channels_count, 0444);
+MODULE_PARM_DESC(skip_channels,
+		 "Channel numbers to leave alone although the device tree describes them");
+
+static bool sipc_channel_skipped(u32 id)
+{
+	int i;
+
+	for (i = 0; i < skip_channels_count; i++)
+		if (skip_channels[i] == id)
+			return true;
+
+	return false;
+}
+
+struct sipc_msg {
+	u8 channel;
+	u8 type;
+	u16 cmd;
+	u32 value;
+} __packed;
+
+static LIST_HEAD(sipc_instances);
+static DEFINE_MUTEX(sipc_instances_lock);
+
+struct sprd_sipc {
+	struct device dev;
+	struct list_head instance;
+	struct mbox_client mbox_client;
+	struct mbox_chan *mbox_chan;
+	struct mbox_chan *mbox_oob_chan;
+	struct workqueue_struct *wq;
+
+	struct sipc_sipx *sipx;
+	struct xarray channels;
+
+	spinlock_t queue_lock;
+	struct list_head queue;
+	bool tx_in_progress;
+
+	/* messages handed to the mailbox and not reported delivered yet */
+	atomic_t tx_pending;
+
+	/* set once the remote has sent anything at all */
+	bool rx_seen;
+};
+
+int __sipc_send(struct sprd_sipc *sipc, u8 channel, u8 type, u16 cmd, u32 value)
+{
+	struct sipc_msg *msg;
+	int ret;
+
+	msg = kmalloc_obj(*msg, GFP_ATOMIC);
+	if (!msg)
+		return -ENOMEM;
+
+	msg->channel = channel;
+	msg->type = type;
+	msg->cmd = cmd;
+	msg->value = value;
+
+	atomic_inc(&sipc->tx_pending);
+	ret = mbox_send_message(sipc->mbox_chan, msg);
+	if (ret < 0) {
+		atomic_dec(&sipc->tx_pending);
+		dev_err(&sipc->dev, "failed to send %02x %04x on channel %d: %d\n",
+			type, cmd, channel, ret);
+		kfree(msg);
+		return ret;
+	}
+
+	return 0;
+}
+
+void sipc_queue(struct sprd_sipc *sipc, struct sipc_queued_message *msg)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&sipc->queue_lock, flags);
+	if (list_empty(&msg->node)) {
+		if (sipc->tx_in_progress) {
+			list_add_tail(&msg->node, &sipc->queue);
+		} else {
+			__sipc_send(sipc, msg->channel, msg->type, msg->cmd, msg->value);
+			sipc->tx_in_progress = true;
+		}
+	}
+	spin_unlock_irqrestore(&sipc->queue_lock, flags);
+}
+
+void sipc_cancel(struct sprd_sipc *sipc, struct sipc_queued_message *msg)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&sipc->queue_lock, flags);
+	if (!list_empty(&msg->node))
+		list_del_init(&msg->node);
+	spin_unlock_irqrestore(&sipc->queue_lock, flags);
+}
+
+static void sipc_channel_state_work(struct work_struct *work)
+{
+	struct sipc_channel *channel = container_of(work, struct sipc_channel, state_work);
+
+	if (!test_bit(SIPC_FORCE_CLOSE, &channel->state) &&
+	    test_bit(SIPC_REMOTE_OPEN, &channel->state) &&
+	    !test_and_set_bit(SIPC_OPEN, &channel->state)) {
+		if (channel->ops) {
+			int ret = channel->ops->open(channel);
+
+			if (ret) {
+				dev_err(channel->parent, "failed to open channel %d: %d\n",
+					channel->id, ret);
+			}
+		}
+
+		dev_info(channel->parent, "channel %d (%s): opened\n",
+			 channel->id, channel->name);
+	}
+
+	if ((test_bit(SIPC_FORCE_CLOSE, &channel->state) ||
+	     !test_bit(SIPC_REMOTE_OPEN, &channel->state)) &&
+	    test_and_clear_bit(SIPC_OPEN, &channel->state)) {
+		if (channel->ops)
+			channel->ops->close(channel);
+
+		reinit_completion(&channel->remote_init);
+
+		dev_info(channel->parent, "channel %d (%s): closed\n",
+			 channel->id, channel->name);
+	}
+}
+
+/*
+ * What the link looks like while the remote does not answer: messages the
+ * mailbox still holds back on our side, and the FIFO state behind them.
+ */
+static void sipc_log_link_state(struct sprd_sipc *sipc)
+{
+	dev_info(&sipc->dev, "%d message(s) not reported delivered by the mailbox\n",
+		 atomic_read(&sipc->tx_pending));
+	sprd_mbox_log_state(sipc->mbox_chan, &sipc->dev);
+}
+
+static void sipc_channel_open_check(struct work_struct *work)
+{
+	struct sipc_channel *channel =
+		container_of(to_delayed_work(work), struct sipc_channel, open_check);
+
+	if (test_bit(SIPC_REMOTE_OPEN, &channel->state))
+		return;
+
+	dev_info(channel->parent,
+		 "channel %d (%s): no answer from remote %u s after open request\n",
+		 channel->id, channel->name, SIPC_OPEN_CHECK_DELAY / HZ);
+	sipc_log_link_state(channel->sipc);
+}
+
+static void sipc_free_channel(struct sipc_channel *channel)
+{
+	cancel_delayed_work_sync(&channel->open_check);
+	if (channel->ops)
+		channel->ops->free(channel);
+	of_node_put(channel->node);
+	kfree(channel);
+}
+
+static struct sipc_channel *sipc_alloc_channel(struct sprd_sipc *sipc, u8 id,
+					       struct device_node *node,
+					       const char *name)
+{
+	struct sipc_channel *channel;
+
+	channel = kzalloc_obj(*channel, GFP_KERNEL);
+	if (!channel)
+		return NULL;
+
+	channel->parent = &sipc->dev;
+	channel->sipc = sipc;
+	channel->id = id;
+	channel->node = of_node_get(node);
+	channel->name = name;
+	init_completion(&channel->remote_init);
+	INIT_WORK(&channel->state_work, sipc_channel_state_work);
+	INIT_DELAYED_WORK(&channel->open_check, sipc_channel_open_check);
+
+	return channel;
+}
+
+struct rpmsg_endpoint *sipc_create_ept(struct sprd_sipc *sipc,
+				       struct rpmsg_device *rpdev,
+				       rpmsg_rx_cb_t cb, void *priv,
+				       struct rpmsg_channel_info *chinfo)
+{
+	struct sipc_channel *channel = NULL, *ch;
+	unsigned long id;
+
+	xa_for_each_start(&sipc->channels, id, ch, 0) {
+		if ((ch->name && !strncmp(chinfo->name, ch->name, RPMSG_NAME_SIZE)) ||
+		    chinfo->dst == id || chinfo->src == id) {
+			channel = ch;
+		}
+	}
+
+	if (!channel) {
+		dev_err(&sipc->dev, "channel %d/%d/%s not found\n",
+			chinfo->dst, chinfo->src, chinfo->name);
+		return NULL;
+	}
+
+	if (!channel->ops->setup_ept) {
+		dev_err(&sipc->dev, "channel %d is not an rpmsg endpoint\n", channel->id);
+		return NULL;
+	}
+
+	/* We only allow predefined source/destination combinations. */
+	if (chinfo->src == RPMSG_ADDR_ANY)
+		chinfo->src = channel->id;
+	else if (chinfo->src != channel->id)
+		return NULL;
+
+	if (chinfo->dst == RPMSG_ADDR_ANY)
+		chinfo->dst = channel->id;
+	else if (chinfo->dst != channel->id)
+		return NULL;
+
+	return channel->ops->setup_ept(channel, rpdev, cb, priv);
+}
+
+static void sipc_rx_callback(struct mbox_client *mbox_client, void *msg_data)
+{
+	struct sprd_sipc *sipc =
+		container_of(mbox_client, struct sprd_sipc, mbox_client);
+	struct sipc_msg *msg = msg_data;
+	struct sipc_channel *channel;
+
+	channel = xa_load(&sipc->channels, msg->channel);
+
+	if (!sipc->rx_seen) {
+		sipc->rx_seen = true;
+		dev_info(&sipc->dev,
+			 "first message from the remote: channel %d type %02x cmd %04x value %08x\n",
+			 msg->channel, msg->type, msg->cmd, msg->value);
+	}
+
+	/*
+	 * Nothing below acts on a channel the device tree does not describe.
+	 * Report it, at a limited rate: a remote opening a channel we do not
+	 * have would otherwise leave no trace at all.
+	 */
+	if (!channel)
+		dev_warn_ratelimited(&sipc->dev,
+				     "message for unknown channel %d dropped: type %02x cmd %04x value %08x\n",
+				     msg->channel, msg->type, msg->cmd,
+				     msg->value);
+
+	if (msg->type == SMSG_TYPE_OPEN) {
+		if (channel && !test_bit(SIPC_REMOTE_OPEN, &channel->state))
+			dev_info(&sipc->dev,
+				 "channel %d (%s): open request received from remote\n",
+				 channel->id, channel->name);
+		else
+			dev_dbg(&sipc->dev, "remote side is opening channel %d\n",
+				msg->channel);
+
+		/*
+		 * Acknowledge on the edge only. Now that we also open channels
+		 * ourselves (see sipc_populate), a remote that likewise replies
+		 * to every OPEN it receives would trade acknowledgements with us
+		 * forever. Replying only when the channel actually transitions
+		 * to remote-open terminates the exchange from our side whatever
+		 * the remote does.
+		 */
+		if (channel) {
+			if (!test_and_set_bit(SIPC_REMOTE_OPEN, &channel->state)) {
+				queue_work(sipc->wq, &channel->state_work);
+				sipc_send(channel, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
+			}
+		}
+	} else if (msg->type == SMSG_TYPE_CLOSE) {
+		dev_dbg(&sipc->dev, "remote side is closing channel %d\n", msg->channel);
+
+		if (channel) {
+			if (test_and_clear_bit(SIPC_REMOTE_OPEN, &channel->state))
+				queue_work(sipc->wq, &channel->state_work);
+		}
+	} else if (channel && channel->ops) {
+		channel->ops->rx(channel, msg->type, msg->cmd, msg->value);
+	}
+}
+
+static void sipc_tx_done(struct mbox_client *mbox_client, void *msg_data, int r)
+{
+	struct sprd_sipc *sipc =
+		container_of(mbox_client, struct sprd_sipc, mbox_client);
+	struct sipc_msg *msg = msg_data;
+
+	if (r)
+		dev_warn(mbox_client->dev, "message on channel %d was not delivered: %d\n",
+			 msg->channel, r);
+
+	atomic_dec(&sipc->tx_pending);
+	kfree(msg_data);
+
+	spin_lock(&sipc->queue_lock);
+	if (list_empty(&sipc->queue)) {
+		sipc->tx_in_progress = false;
+	} else {
+		struct sipc_queued_message *qmsg =
+			list_first_entry(&sipc->queue, struct sipc_queued_message, node);
+
+		list_del_init(&qmsg->node);
+		__sipc_send(sipc, qmsg->channel, qmsg->type, qmsg->cmd, qmsg->value);
+	}
+	spin_unlock(&sipc->queue_lock);
+}
+
+static int sipc_populate(struct sprd_sipc *sipc)
+{
+	struct sipc_channel *channel, *old;
+	struct device_node *child;
+	const char *name, *chtype;
+	int ret;
+	u32 id;
+
+	for_each_available_child_of_node(sipc->dev.of_node, child) {
+		ret = of_property_read_u32(child, "reg", &id);
+		if (ret)
+			continue;
+
+		ret = of_property_read_string(child, "sprd,channel-type", &chtype);
+		if (ret)
+			continue;
+
+		ret = of_property_read_string(child, "sprd,channel-name", &name);
+		if (ret)
+			continue;
+
+		if (sipc_channel_skipped(id)) {
+			dev_info(&sipc->dev,
+				 "channel %d (%s): skipped on the command line\n",
+				 id, name);
+			continue;
+		}
+
+		channel = sipc_alloc_channel(sipc, id, child, name);
+		if (!channel)
+			return -ENOMEM;
+
+		if (!strcmp(chtype, "sbuf")) {
+			ret = sipc_sbuf_init(channel);
+		} else if (!strcmp(chtype, "dfs")) {
+			ret = sipc_dfs_init(channel);
+		} else if (!strcmp(chtype, "sblock")) {
+			ret = sipc_sblock_init(channel);
+		} else if (!strcmp(chtype, "sipx")) {
+			ret = 0;
+			if (!sipc->sipx) {
+				sipc->sipx = sipx_init(&sipc->dev);
+				if (IS_ERR(sipc->sipx)) {
+					ret = PTR_ERR(sipc->sipx);
+					sipc->sipx = NULL;
+				}
+			}
+			if (!ret)
+				ret = sipx_channel_init(sipc->sipx, channel);
+		} else {
+			ret = 0;
+		}
+
+		if (ret) {
+			dev_err(&sipc->dev, "failed to initialize channel %d: %d\n", id, ret);
+			sipc_free_channel(channel);
+			continue;
+		}
+
+		old = xa_store(&sipc->channels, id, channel, GFP_KERNEL);
+		if (old) {
+			dev_warn(&sipc->dev, "duplicate channel ID %d\n", id);
+			sipc_free_channel(old);
+		}
+
+		/*
+		 * Announce the channel to the remote rather than waiting to be
+		 * announced at. The rx path only ever replied to an OPEN, which
+		 * is sufficient when the remote initiates - but a remote that
+		 * takes the client role waits for the host to open first, and
+		 * then neither side ever speaks and the mailbox stays silent in
+		 * both directions. The vendor driver's smsg_ch_open() opens from
+		 * this side too, so this is the protocol's normal case, not a
+		 * workaround.
+		 */
+		sipc_send(channel, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
+		schedule_delayed_work(&channel->open_check, SIPC_OPEN_CHECK_DELAY);
+		dev_info(&sipc->dev, "channel %d (%s): open request sent\n",
+			 id, name);
+	}
+
+	return 0;
+}
+
+static void sipc_depopulate(struct sprd_sipc *sipc)
+{
+	struct sipc_channel *channel;
+	unsigned long id;
+
+	xa_for_each_start(&sipc->channels, id, channel, 0) {
+		cancel_delayed_work_sync(&channel->open_check);
+		if (!test_and_set_bit(SIPC_FORCE_CLOSE, &channel->state))
+			queue_work(sipc->wq, &channel->state_work);
+	}
+
+	flush_workqueue(sipc->wq);
+
+	xa_for_each_start(&sipc->channels, id, channel, 0) {
+		if (channel->ops)
+			channel->ops->free(channel);
+	}
+
+	xa_destroy(&sipc->channels);
+
+	if (sipc->sipx) {
+		sipx_destroy(sipc->sipx);
+		sipc->sipx = NULL;
+	}
+}
+
+static void sprd_sipc_release(struct device *dev)
+{
+	struct sprd_sipc *sipc = container_of(dev, struct sprd_sipc, dev);
+
+	WARN_ON(!xa_empty(&sipc->channels));
+	WARN_ON(!list_empty(&sipc->queue));
+
+	mbox_free_channel(sipc->mbox_chan);
+	mbox_free_channel(sipc->mbox_oob_chan);
+
+	of_reserved_mem_device_release(dev);
+	destroy_workqueue(sipc->wq);
+	kfree(sipc);
+}
+
+static ssize_t rpmsg_name_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	int ret = 0;
+	const char *name;
+
+	ret = of_property_read_string(dev->of_node, "label", &name);
+	if (ret < 0)
+		name = dev->of_node->name;
+
+	return sysfs_emit(buf, "%s\n", name);
+}
+static DEVICE_ATTR_RO(rpmsg_name);
+
+static struct attribute *sprd_sipc_attrs[] = {
+	&dev_attr_rpmsg_name.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(sprd_sipc);
+
+struct sprd_sipc *sprd_sipc_register(struct device *parent, struct device_node *node)
+{
+	struct sprd_sipc *sipc;
+	struct device *dev;
+	int ret, count;
+
+	sipc = kzalloc_obj(*sipc, GFP_KERNEL);
+	if (!sipc)
+		return ERR_PTR(-ENOMEM);
+
+	spin_lock_init(&sipc->queue_lock);
+	xa_init(&sipc->channels);
+	INIT_LIST_HEAD(&sipc->queue);
+
+	sipc->wq = alloc_ordered_workqueue("%s-%pOFn", 0, dev_name(parent), node);
+	if (!sipc->wq) {
+		kfree(sipc);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	dev = &sipc->dev;
+	dev->parent = parent;
+	dev->release = sprd_sipc_release;
+	dev->of_node = node;
+	dev->groups = sprd_sipc_groups;
+	dev->coherent_dma_mask = DMA_BIT_MASK(32);
+	dev->dma_mask = &dev->coherent_dma_mask;
+	dev_set_name(dev, "%s:%pOFn", dev_name(parent), node);
+
+	ret = device_register(dev);
+	if (ret) {
+		dev_err(dev, "failed to register\n");
+		put_device(dev);
+		return ERR_PTR(ret);
+	}
+
+	ret = of_dma_configure(dev, node->parent, true);
+	if (ret) {
+		dev_err(dev, "failed to initialize address mapping: %d\n", ret);
+		goto unregister;
+	}
+
+	ret = of_reserved_mem_device_init(dev);
+	if (ret) {
+		dev_err(dev, "failed to initialize shared memory: %d\n", ret);
+		goto unregister;
+	}
+
+	sipc->mbox_client.dev = dev;
+	sipc->mbox_client.rx_callback = sipc_rx_callback;
+	sipc->mbox_client.tx_done = sipc_tx_done;
+
+	count = of_count_phandle_with_args(node, "mboxes", "#mbox-cells");
+	if (count <= 0) {
+		dev_err(dev, "no mailboxes specified\n");
+		ret = count ?: -ENOENT;
+		goto unregister;
+	}
+
+	if (count >= 2) {
+		sipc->mbox_oob_chan = mbox_request_channel(&sipc->mbox_client, 1);
+		if (IS_ERR(sipc->mbox_oob_chan)) {
+			ret = PTR_ERR(sipc->mbox_oob_chan);
+			sipc->mbox_oob_chan = NULL;
+			dev_err(dev, "failed to request supplementary mailbox: %d\n", ret);
+			goto unregister;
+		}
+	}
+
+	sipc->mbox_chan = mbox_request_channel(&sipc->mbox_client, 0);
+	if (IS_ERR(sipc->mbox_chan)) {
+		ret = PTR_ERR(sipc->mbox_chan);
+		sipc->mbox_chan = NULL;
+		dev_err(dev, "failed to request mailbox: %d\n", ret);
+		goto unregister;
+	}
+
+	ret = sipc_populate(sipc);
+	if (ret) {
+		dev_err(dev, "failed to populate channels: %d\n", ret);
+		goto depopulate;
+	}
+
+	mutex_lock(&sipc_instances_lock);
+	list_add_tail(&sipc->instance, &sipc_instances);
+	mutex_unlock(&sipc_instances_lock);
+
+	return sipc;
+
+depopulate:
+	sipc_depopulate(sipc);
+unregister:
+	device_unregister(dev);
+	return ERR_PTR(ret);
+}
+EXPORT_SYMBOL_GPL(sprd_sipc_register);
+
+/*
+ * An instance is registered for a "sipc" node below the node of the remote
+ * processor, and its parent device is the remoteproc class device, which has
+ * no node of its own. Accept the instance node, the node above it and the
+ * node of any ancestor device, so that a phandle to the remote processor
+ * finds its instance.
+ */
+static bool sipc_matches_node(struct sprd_sipc *sipc, struct device_node *node)
+{
+	struct device_node *parent;
+	struct device *dev;
+	bool match;
+
+	if (sipc->dev.of_node == node)
+		return true;
+
+	parent = of_get_parent(sipc->dev.of_node);
+	match = parent == node;
+	of_node_put(parent);
+	if (match)
+		return true;
+
+	for (dev = sipc->dev.parent; dev; dev = dev->parent)
+		if (dev->of_node == node)
+			return true;
+
+	return false;
+}
+
+/**
+ * sprd_sipc_reannounce() - repeat the open request on unanswered channels
+ * @node: device tree node of the SIPC instance, of the remote processor above
+ *        it, or of any device the instance descends from
+ *
+ * The open request sent when a channel is created is lost if the remote
+ * processor is still held in reset at that point. A driver that learns the
+ * processor has been started since can call this to send the request again on
+ * every channel the remote has not opened yet. Channels that are already open
+ * are left alone, so calling it repeatedly is harmless.
+ *
+ * Return: the number of channels the request was sent on, or -ENODEV if no
+ * SIPC instance matches @node.
+ */
+int sprd_sipc_reannounce(struct device_node *node)
+{
+	struct sipc_channel *channel;
+	struct sprd_sipc *sipc;
+	unsigned long id;
+	int ret = -ENODEV;
+
+	if (!node)
+		return ret;
+
+	mutex_lock(&sipc_instances_lock);
+	list_for_each_entry(sipc, &sipc_instances, instance) {
+		if (!sipc_matches_node(sipc, node))
+			continue;
+
+		ret = 0;
+		xa_for_each_start(&sipc->channels, id, channel, 0) {
+			if (test_bit(SIPC_REMOTE_OPEN, &channel->state) ||
+			    test_bit(SIPC_FORCE_CLOSE, &channel->state))
+				continue;
+
+			sipc_send(channel, SMSG_TYPE_OPEN, SMSG_OPEN_MAGIC, 0);
+			cancel_delayed_work(&channel->open_check);
+			schedule_delayed_work(&channel->open_check,
+					      SIPC_OPEN_CHECK_DELAY);
+			dev_info(&sipc->dev, "channel %d (%s): open request sent again\n",
+				 channel->id, channel->name);
+			ret++;
+		}
+		if (ret)
+			sipc_log_link_state(sipc);
+		break;
+	}
+	mutex_unlock(&sipc_instances_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sprd_sipc_reannounce);
+
+void sprd_sipc_unregister(struct sprd_sipc *sipc)
+{
+	mutex_lock(&sipc_instances_lock);
+	list_del(&sipc->instance);
+	mutex_unlock(&sipc_instances_lock);
+
+	sipc_depopulate(sipc);
+	device_unregister(&sipc->dev);
+}
+EXPORT_SYMBOL_GPL(sprd_sipc_unregister);
+
+MODULE_DESCRIPTION("Spreadtrum IPC driver");
+MODULE_LICENSE("GPL");

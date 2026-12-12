@@ -134,5 +134,16 @@ config ANDROID_WRAPFD_KUNIT_TEST
 	  If unsure, say N.
 
 source "drivers/android/wrapfd/Kconfig"
+config ASHMEM_LEGACY
+	bool "Android Anonymous Shared Memory (ashmem) driver"
+	depends on SHMEM && TMPFS && MMU
+	help
+	  The ashmem subsystem is a shared memory allocator, similar to
+	  POSIX SHM but with different behavior and sporting a simpler
+	  file-based API. Android userspace (libcutils) uses it through
+	  the /dev/ashmem misc device.
+
+	  It can discard unpinned shared memory ranges when under memory
+	  pressure.
 
 endmenu

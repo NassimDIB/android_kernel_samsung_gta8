@@ -1,0 +1,1424 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Samsung Galaxy Tab A8 10.5 (SM-X207 / SM-X200 / SM-X205, gta8)
+ * Unisoc UMS512 / T618 SoC board DTS.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/clock/sprd,ums512-clk.h>
+#include <dt-bindings/mfd/sprd,sc2730-regs.h>
+#include <dt-bindings/mfd/sprd,sc2730-mask.h>
+#include <dt-bindings/soc/sprd,sharkl5pro-regs.h>
+#include <dt-bindings/soc/sprd,sharkl5pro-mask.h>
+#include "ums512.dtsi"
+#include "sc2730.dtsi"
+/* Keep the stock PCM device numbers (4 and 11 are the offload slots). */
+#define SPRD_SOUND_FE_OFFLOAD_PLACEHOLDERS
+#include "sprd-sound-fe-be.dtsi"
+
+/* Stock places the AP/AUDCP shared audio memory at 0x87500000 (3 MiB). */
+/delete-node/ &audio_reserved;
+
+/ {
+	model = "Samsung Galaxy Tab A8 10.5 (SM-X207)";
+	compatible = "samsung,gta8", "sprd,ums512";
+	/* Must NOT equal a stock DTBO id, or lk applies the Android overlay onto this DT. */
+	sprd,sc-id = "ums512 1000 1000";
+
+	aliases {
+		serial0 = &uart0;
+		serial1 = &uart1;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x00 0x80000000 0x00 0xbffff000>; /* Exact DRAM map from live stock tree */
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		stdout-path = "serial1:115200n8";
+	};
+
+	/*
+	 * Bootloader splash framebuffer at 0x9e000000.
+	 * Hardware DPU layer pitch is 1200 pixels (LAY_PITCH=0x4b0 = 1200).
+	 * Visible panel is 1200 x 1920 @ 32 bpp -> stride = 1200 * 4 = 4800 bytes.
+	 * Format is XRGB8888 (x8r8g8b8) for native 1:1 memcpy in simpledrm.
+	 */
+	framebuffer0: framebuffer@9e000000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0x9e000000 0x0 0x9e4000>;
+		width = <1200>;
+		height = <1920>;
+		stride = <(1200 * 4)>;
+		format = "x8r8g8b8";
+		/* ums512-dpu-kms owns the scanout; it still reads this node's reg. */
+		status = "disabled";
+		memory-region = <&framebuffer_region>;
+		/* keep the bootloader scanout clocked past clk_disable_unused */
+		clocks = <&apahb_gate CLK_DISPC_EB>,
+			 <&ap_clk CLK_DISPC0>,
+			 <&ap_clk CLK_DISPC0_DPI>,
+			 <&apahb_gate CLK_DSI_EB>;
+	};
+
+	/*
+	 * Native KMS on the DPU. The bootloader initialises DSI + panel in video
+	 * mode; this driver adopts that link (mode read back from the DPU),
+	 * owns the layer engine and replaces framebuffer0 once probed.
+	 *
+	 * The third reg is the DSI host, only used to send the DCS brightness
+	 * command: the backlight LEDs are dimmed by the panel IC (HX83102E or
+	 * NT36523B, 12-bit level), there is no SoC PWM or enable GPIO. Remove
+	 * that reg entry (or boot with ums512_dpu_kms.backlight=0) to leave
+	 * the backlight entirely to the bootloader.
+	 */
+	display@20300000 {
+		compatible = "sprd,ums512-dpu-kms";
+		reg = <0x0 0x20300000 0x0 0x800>,
+		      <0x0 0x20300800 0x0 0x80>,
+		      <0x0 0x20400000 0x0 0x1000>;
+		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&apahb_gate CLK_DISPC_EB>,
+			 <&ap_clk CLK_DISPC0>,
+			 <&ap_clk CLK_DISPC0_DPI>,
+			 <&apahb_gate CLK_DSI_EB>;
+		clock-names = "core", "clk", "dpi", "dsi";
+		width-mm = <143>;
+		height-mm = <228>;
+		sprd,boot-framebuffer = <&framebuffer0>;
+		sprd,dcs-brightness-bits = <12>;
+		default-brightness-level = <128>;
+		/*
+		 * Panel reset and bias supplies, raw levels as in the vendor
+		 * DT. Only driven for ums512_dpu_kms.off_level >= 1 / 2.
+		 */
+		reset-gpios = <&ap_gpio 50 GPIO_ACTIVE_HIGH>;
+		avdd-gpios = <&ap_gpio 139 GPIO_ACTIVE_HIGH>;
+		avee-gpios = <&ap_gpio 138 GPIO_ACTIVE_HIGH>;
+	};
+
+	firmware {
+		android {
+			compatible = "android,firmware";
+			boot_devices = "soc/70000000.apb/71400000.mmc", "soc/soc:apb@70000000/71400000.mmc", "71400000.mmc";
+
+			fstab {
+				compatible = "android,fstab";
+
+				system {
+					compatible = "android,system";
+					dev = "system";
+					type = "ext4";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait,logical,first_stage_mount";
+				};
+
+				system_ext {
+					compatible = "android,system_ext";
+					dev = "system_ext";
+					type = "ext4";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait,logical,first_stage_mount";
+				};
+
+				vendor {
+					compatible = "android,vendor";
+					dev = "vendor";
+					type = "ext4";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait,logical,first_stage_mount";
+				};
+
+				product {
+					compatible = "android,product";
+					dev = "product";
+					type = "ext4";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait,logical,first_stage_mount";
+				};
+			};
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ddrbist-mem@80000000 {
+			reg = <0 0x80000000 0 0x1000>;
+			no-map;
+		};
+
+		sysdumpinfo-mem@80001000 {
+			reg = <0 0x80001000 0 0x1000>;
+			no-map;
+		};
+
+		rebootescrow@81ff0000 {
+			reg = <0 0x81ff0000 0 0x10000>;
+			no-map;
+		};
+
+		sec_debug_region: sec_debug_region@8f000000 {
+			reg = <0 0x8f000000 0 0x900000>;
+			no-map;
+		};
+
+		ss_plog@8f900000 {
+			reg = <0 0x8f900000 0 0x200000>;
+			no-map;
+		};
+
+		uboot_log-mem@92400000 {
+			reg = <0 0x92400000 0 0x80000>;
+			no-map;
+		};
+
+		framebuffer_region: framebuffer-region@9e000000 {
+			compatible = "framebuffer";
+			reg = <0 0x9e000000 0 0x9e4000>;
+			no-map;
+		};
+
+		/* Persistent kernel console oops log in RAM */
+		/* Secure monitor / TEE memory owned by the firmware. */
+		/*
+		 * Co-processor memory, laid out as in the stock tree. The pm_sys
+		 * range (stock sp-ddr-mem@88000000, 3 MiB) and audiodsp-mem@89000000
+		 * come from ums512.dtsi.
+		 */
+		audio_reserved: audio-mem@87500000 {
+			reg = <0 0x87500000 0 0x300000>;
+			no-map;
+		};
+
+		sipc-mem@87800000 {
+			reg = <0 0x87800000 0 0x800000>;
+			no-map;
+		};
+
+		sipc-ss-mem@88300000 {
+			reg = <0 0x88300000 0 0x80000>;
+			no-map;
+		};
+
+		cp-modem@89600000 {
+			reg = <0 0x89600000 0 0x5500000>;
+			no-map;
+		};
+
+		/* sml/tos/sh-mem as placed by the bootloader in the live stock tree. */
+		sml-mem@94000000 {
+			reg = <0 0x94000000 0 0x40000>;
+			no-map;
+		};
+
+		tos-mem@94040000 {
+			reg = <0 0x94040000 0 0x5fc0000>;
+			no-map;
+		};
+
+		sh-mem@9a000000 {
+			reg = <0 0x9a000000 0 0x100000>;
+			no-map;
+		};
+
+		sml-mem@b0000000 {
+			reg = <0 0xb0000000 0 0x40000>;
+			no-map;
+		};
+
+		tos-mem@b0040000 {
+			reg = <0 0xb0040000 0 0x5fc0000>;
+			no-map;
+		};
+
+		sh-mem@b6000000 {
+			reg = <0 0xb6000000 0 0x100000>;
+			no-map;
+		};
+
+		/*
+		 * Stock drm-mem + faceid-mem + protected-mem. Firewalled: writes
+		 * from the normal world are dropped and the range reads back as
+		 * zeroes.
+		 */
+		secure-mem@e32ae000 {
+			reg = <0 0xe32ae000 0 0xcd02000>;
+			no-map;
+		};
+
+		ramoops@fff80000 {
+			compatible = "ramoops";
+			reg = <0 0xfff80000 0 0x40000>;
+			record-size = <0x8000>;
+			console-size = <0x8000>;
+			pmsg-size = <0x8000>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "Power Key";
+			gpios = <&pmic_eic 1 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_POWER>;
+			wakeup-source;
+			debounce-interval = <2>;
+		};
+
+		key-volumeup {
+			label = "Volume Up Key";
+			gpios = <&ap_gpio 125 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			wakeup-source;
+			debounce-interval = <2>;
+		};
+
+		key-volumedown {
+			label = "Volume Down Key";
+			gpios = <&pmic_eic 4 GPIO_ACTIVE_HIGH>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			wakeup-source;
+			debounce-interval = <2>;
+		};
+	};
+
+	usb_otg_vbus: regulator-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-otg-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	sprd_marlin3: sprd-marlin3 {
+		compatible = "unisoc,marlin3lite_sdio";
+
+		enable-gpios = <&ap_gpio 143 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&ap_gpio 95 GPIO_ACTIVE_LOW>;
+		m2-wakeup-ap-gpios = <&ap_gpio 32 GPIO_ACTIVE_LOW>;
+		m2-to-ap-irq-gpios = <&ap_gpio 94 GPIO_ACTIVE_LOW>;
+		adma-tx;
+		adma-rx;
+		xtal-26m-clk-type = "TSX";
+		sdio-func-def = <3>;
+
+		clock-names = "clk_32k", "source", "enable";
+		clocks = <&aon_clk CLK_AUX0>, <&ext_32k>,
+			 <&aonapb_gate CLK_AUX0_EB>;
+
+		sdhci-name = <&sdio1>;
+
+		/* GPT partition of the eMMC, read raw by the WCN BSP */
+		sprd,btwf-file-name = "PARTLABEL=wcnmodem";
+		sprd,gnss-file-name = "PARTLABEL=gnssmodem";
+
+		avdd12-supply = <&vddwcn>;
+		avdd33-supply = <&vddwifipa>;
+		dcxo18-supply = <&vddsim2>;
+
+		avdd12-parent-bound-chip = <REG_ANA_SLP_DCDC_PD_CTRL MASK_ANA_SLP_DCDCGEN1_PD_EN 0x0 MASK_ANA_SLP_DCDCGEN1_PD_EN>;
+		avdd12-bound-wbreq = <REG_ANA_LDO_XTL_EN10 MASK_ANA_LDO_VDDWCN_EXT_XTL3_EN 0x0 MASK_ANA_LDO_VDDWCN_EXT_XTL3_EN>;
+		avdd33-bound-wbreq = <REG_ANA_LDO_XTL_EN11 MASK_ANA_LDO_VDDWIFIPA_EXT_XTL3_EN 0x0 MASK_ANA_LDO_VDDWIFIPA_EXT_XTL3_EN>;
+
+		gnss {
+			compatible = "sprd,gnss";
+		};
+
+		wlan {
+			compatible = "sprd,sc2355-sdio-wifi";
+			firmware-name = "/vendor/etc/wifi_board_config.ini";
+			nvmem-cells = <&uid_start>, <&uid_end>;
+			nvmem-cell-names = "uid-start", "uid-end";
+		};
+
+		/* Bluetooth HCI over the same SDIO bus (btsprdsdio) */
+		sprd-mtty {
+			compatible = "sprd,mtty";
+			nvmem-cells = <&uid_start>, <&uid_end>;
+			nvmem-cell-names = "uid-start", "uid-end";
+		};
+	};
+
+	/* Stock split of audio-mem: 2 MiB DMA pool, the rest is fixed layout. */
+	audio-mem-mgr {
+		sprd,ddr32-dma = <0x87500000 0x200000>;
+	};
+
+	bat: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <7040000>;
+		charge-term-current-microamp = <150000>;
+		constant-charge-voltage-max-microvolt = <4350000>;
+		voltage-min-design-microvolt = <3400000>;
+		operating-range-celsius = <0 60>;
+	};
+};
+
+/* UART1 console */
+&uart1 {
+	status = "okay";
+};
+
+/* eMMC storage (HS400 8-bit) */
+&sdio3 {
+	status = "okay";
+	vmmc-supply = <&vddemmccore>;
+	bus-width = <8>;
+	voltage-ranges = <3000 3000>;
+	non-removable;
+	cap-mmc-hw-reset;
+	sprd,phy-delay-mmc-hs400es = <0x40 0x7f 0x2d 0x2d>;
+	sprd,phy-delay-mmc-hs400 = <0x3f 0xdf 0x2f 0x2f>;
+	sprd,phy-delay-mmc-hs200 = <0x7f 0xde 0xd4 0xd4>;
+	sprd,phy-delay-mmc-ddr52 = <0x3e 0x37 0x24 0x24>;
+	sprd,phy-delay-mmc-highspeed = <0x60 0xb7 0x34 0x34>;
+	mmc-hs400-enhanced-strobe;
+	mmc-hs400-1_8v;
+	mmc-hs200-1_8v;
+	mmc-ddr-1_8v;
+	no-sdio;
+	no-sd;
+};
+
+/* MicroSD slot */
+/* Stock supplies the SD card at 3.0 V (voltage-ranges = <3000 3000>) */
+&vddsdcore {
+	regulator-max-microvolt = <3000000>;
+};
+
+&sdio0 {
+	status = "okay";
+	vmmc-supply = <&vddsdcore>;
+	vqmmc-supply = <&vddsdio>;
+	cd-gpios = <&eic_sync 19 GPIO_ACTIVE_HIGH>;
+	bus-width = <4>;
+	sprd,phy-delay-sd-uhs-sdr104 = <0x7f 0x73 0x72 0x72>;
+	sprd,phy-delay-sd-uhs-sdr50 = <0x6e 0x7f 0x01 0x01>;
+	sprd,phy-delay-sd-highspeed = <0x7f 0x53 0xc4 0xc4>;
+	sprd,phy-delay-legacy = <0x7f 0x1a 0x9a 0x9a>;
+	sd-uhs-sdr104;
+	sd-uhs-sdr50;
+	no-sdio;
+	no-mmc;
+};
+
+/* Marlin3-lite (SC2355) WCN combo; powered and rescanned by the WCN BSP */
+&sdio1 {
+	status = "okay";
+	bus-width = <4>;
+	sprd,phy-delay-sd-uhs-sdr104 = <0x7f 0x7a 0x72 0x72>;
+	sprd,phy-delay-sd-uhs-sdr50 = <0x7f 0xf7 0xf5 0xf5>;
+	sd-uhs-sdr104;
+	sd-uhs-sdr50;
+	no-sd;
+	no-mmc;
+};
+
+/* Stock: RF front-end supply of the WCN combo, fixed 2.8 V and always on */
+&vddkpled {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+	regulator-always-on;
+};
+
+/* CPU DVFS and power */
+&pinctrl {
+	dvfs_i2c_pin_func: dvfs-i2c-pin-func {
+		pins = "UMS512_SDA3", "UMS512_SCL3";
+		function = "func1";
+	};
+};
+
+&aon_i2c0 {
+	status = "okay";
+	clock-frequency = <1000000>;
+};
+
+&cpudvfs_dev {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dvfs_i2c_pin_func>;
+	status = "okay";
+};
+
+/* Display DPU and IOMMU: disabled so bootloader scanout remains intact for simpledrm */
+&iommu_disp {
+	status = "disabled";
+};
+
+&disp {
+	status = "disabled";
+};
+
+&dpu {
+	status = "disabled";
+};
+
+/* USB OTG & Type-C controller */
+&hsphy {
+	status = "okay";
+	phy-supply = <&vddusb33>;
+};
+
+&usb {
+	status = "okay";
+	dr_mode = "peripheral";
+};
+
+/* Disable PMIC Type-C PD controller during bringup so it does not conflict with peripheral gadget mode */
+&pmic_typec_pd {
+	status = "disabled";
+};
+
+&gpu {
+	mali-supply = <&vddgpu>;
+	status = "okay";
+};
+
+/* Bring-up: AP watchdog off (PMIC wdt driver stays to feed a bootloader-armed one) */
+&ap_wdt {
+	status = "disabled";
+};
+
+/*
+ * Touchscreen on SPI2 (0x70a00000). The panel fitted decides which TDDI
+ * touch controller is present: Himax HX83102E (HSD/INX panels) or Novatek
+ * NT36523 (other panels). Both use the same reset and interrupt lines.
+ */
+&spi2 {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "himax,hxcommon";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		himax,panel-coords = <0 1200 0 1920>;
+		himax,display-coords = <0 1200 0 1920>;
+		himax,irq-gpio = <&eic_async 0 GPIO_ACTIVE_HIGH>;
+		himax,rst-gpio = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
+		himax,panel-max-points = <10>;
+		himax,panel-sense-nums = <18 32>;
+		himax,int-is-edge = <1>;
+		report_type = <1>;
+		firmware-name = "hx83102e_xy_hsd_firmware.bin";
+	};
+
+	touchscreen@1 {
+		compatible = "novatek,NVT-ts-spi-a8";
+		reg = <1>;
+		spi-max-frequency = <9600000>;
+		novatek,swrst-n8-addr = <0x0003f0fe>;
+		novatek,spi-rd-fast-addr = <0x0003f310>;
+		novatek,resolution = <1200 1920>;
+		novatek,area-size = <0x38 0x70 0x3c>;
+		novatek,max_touch_num = <10>;
+		novatek,reset-gpio = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
+		novatek,irq-gpio = <&eic_async 0 IRQ_TYPE_EDGE_RISING>;
+		novatek,fw_name = "nt36523b_qc_inx_fw.bin";
+		status = "disabled";
+	};
+};
+
+/*
+ * The pm_sys CM4 runs the sensor hub as well as system sleep and DDR
+ * frequency scaling. On this tablet the boot loader does not start it: its
+ * core is still in reset when the kernel boots. The image is loaded from user
+ * space through /proc/pmic (see pmic-proc below) and it is the TEE that
+ * verifies it and releases the reset. Only attach to it: the kernel must
+ * never reset or reload it, so the reset line and the firmware are not even
+ * described here.
+ *
+ * Channels follow the table built into the pm_sys firmware: 4 sensor hub
+ * pipe, 5 its console log, 6 a tty, 7 GNSS, 22 power control, 100 debug. The
+ * firmware opens 22 on its own as the last step of its driver setup, before
+ * any thread runs, so an open request on that channel is the earliest sign
+ * of life it gives. The log pipe is bound by sprd_sipc_slog, which copies it
+ * to the kernel log. Channel 41 (stime_pm) is not in the firmware's table at
+ * all and stays off; 6 is of no use yet. Any channel enabled here can be left
+ * alone again with sprd_sipc.skip_channels=<n>[,<n>...].
+ */
+&pmsys {
+	status = "okay";
+	sprd,attach-only;
+	/*
+	 * Same CM4 view of the DDR as the SoC file (0x88000000 -> 0x18000000) but
+	 * spanning the rest of the 32-bit bus address space. arm64 sizes
+	 * ZONE_DMA from the smallest dma-ranges window in the tree; the 128 MiB
+	 * window ended at 0x8fffffff and left no room for CMA or swiotlb.
+	 */
+	dma-ranges = <0x18000000 0x0 0x88000000 0xe8000000>;
+	/delete-property/ resets;
+	/delete-property/ memory-region;
+	/delete-property/ firmware-name;
+};
+
+&pmsys_slog {
+	status = "okay";
+};
+
+&pmsys_sctl {
+	status = "disabled";
+};
+
+&pmsys_gnss {
+	status = "okay";
+};
+
+&pmsys_stime {
+	status = "disabled";
+};
+
+&pmsys_ctrl {
+	status = "okay";
+};
+
+&sc2730_fgu {
+	status = "okay";
+	monitored-battery = <&bat>;
+	sprd,calib-resistance-micro-ohms = <10000>;
+};
+
+/*
+ * Read-only diagnostic view of the fuel gauge (gta8_fgu_ro): it logs the
+ * gauge and never writes to it. The node has no reg and no status on
+ * purpose, so that it describes no register block of its own and is told
+ * apart from fuel-gauge@c00 above.
+ */
+&sc2730_pmic {
+	gta8-fgu-ro {
+		compatible = "gta8,sc2730-fgu-ro";
+	};
+};
+
+/*
+ * Audio: SC2730 codec (headphone, earpiece, analog mics) behind the VBC of
+ * the audio DSP, plus four AW88266A (AW882xx family, chip id 0x2013) speaker
+ * amplifiers on i2c3 that are fed over I2S by the VBC "HIFI" back-ends.
+ */
+&audcp_boot {
+	status = "okay";
+};
+
+&sc2730_codec {
+	status = "okay";
+	sprd,syscon-pmu-apb = <&pmu_apb_regs>;
+	hp-use-inter-pa = <1>;
+	fixed-sample-rate = <48000 48000 48000>;
+	digital-codec = <&sprd_audio_codec_dig>;
+};
+
+/ {
+	sprd_headset: sprd-headset {
+		compatible = "sprd,headset";
+		status = "okay";
+		sprd,jack-type = <0>;
+		io-channels = <&pmic_adc 20>;
+		io-channel-names = "headmic_in_little";
+		nvmem-cells = <&headset_adc_fir>, <&headset_adc_sec>;
+		nvmem-cell-names = "hp_adc_fir_calib", "hp_adc_sec_calib";
+		gpios = <&pmic_eic 6 GPIO_ACTIVE_HIGH>;
+		gpio-names = "aud_int_all";
+		sprd,debounce-interval = <10>;
+		sprd,3pole-adc-threshold = <2950>;
+		sprd,half-adc-gnd = <100>;
+		sprd,adc-gnd = <328>;
+		sprd,coefficient = <884520>;
+		sprd,irq-threshold-button = <4>;
+
+		sprd,headset-button@0 {
+			adc-min = <0>;
+			adc-max = <480>;
+			code = <226>;
+		};
+
+		sprd,headset-button@1 {
+			adc-min = <481>;
+			adc-max = <990>;
+			code = <115>;
+		};
+
+		sprd,headset-button@2 {
+			adc-min = <991>;
+			adc-max = <2500>;
+			code = <114>;
+		};
+	};
+};
+
+&sound_vbc_v4_sprd_codec {
+	sprd-audio-card,headset = <&sprd_headset>;
+	status = "okay";
+	sprd-audio-card,routing =
+		"HPMIC Pin", "HP Mic Jack",
+		"MIC Pin", "Mic Jack",
+		"MIC2 Pin", "Aux Mic Jack",
+		"HeadPhone Jack", "HP Pin",
+		"Ext Spk", "SPK Pin",
+		"DMIC Pin", "DMic Jack",
+		"DMIC1 Pin", "DMic1 Jack",
+		"Ext Ear", "EAR Pin";
+
+	/*
+	 * Speaker back-ends, as on stock. The CPU side is the VBC HIFI DAI
+	 * group (vbc_dais[] index 34..42, BE_DAI_ID_*_HIFI), which is what
+	 * the "S_*_HIFI SWITCH" routing controls of the vendor audio HAL
+	 * feed. These links must stay after all links of
+	 * sprd-sound-fe-be.dtsi so the PCM device numbering is unchanged.
+	 */
+
+	/* smart pa normal ap01 */
+	sprd-audio-card,dai-link@53 {
+		ignore-suspend = <1>;
+		link-name = "BE_NORMAL_AP01_SMTPA";
+		stream-name = "BE_ST_NORMAL_AP01_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 34>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa normal ap23 */
+	sprd-audio-card,dai-link@54 {
+		ignore-suspend = <1>;
+		link-name = "BE_NORMAL_AP23_SMTPA";
+		stream-name = "BE_ST_NORMAL_AP23_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 35>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa fast playback */
+	sprd-audio-card,dai-link@55 {
+		ignore-suspend = <1>;
+		link-name = "BE_FAST_P_SMTPA";
+		stream-name = "BE_ST_FAST_P_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 36>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa offload */
+	sprd-audio-card,dai-link@56 {
+		ignore-suspend = <1>;
+		link-name = "BE_OFFLOAD_SMTPA";
+		stream-name = "BE_ST_OFFLOAD_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 37>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa voice */
+	sprd-audio-card,dai-link@57 {
+		ignore-suspend = <1>;
+		link-name = "BE_VOICE_SMTPA";
+		stream-name = "BE_ST_VOICE_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 38>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa voip */
+	sprd-audio-card,dai-link@58 {
+		ignore-suspend = <1>;
+		link-name = "BE_VOIP_SMTPA";
+		stream-name = "BE_DAI_ID_VOIP_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 39>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa fm */
+	sprd-audio-card,dai-link@59 {
+		ignore-suspend = <1>;
+		link-name = "BE_FM_SMTPA";
+		stream-name = "BE_ST_FM_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 40>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa loopback */
+	sprd-audio-card,dai-link@60 {
+		ignore-suspend = <1>;
+		link-name = "BE_LOOPBACK_SMTPA";
+		stream-name = "BE_ST_LOOP_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 41>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+
+	/* smart pa fm dsp */
+	sprd-audio-card,dai-link@61 {
+		ignore-suspend = <1>;
+		link-name = "BE_FM_DSP_SMTPA";
+		stream-name = "BE_ST_FM_DSP_SMTPA";
+		no-pcm = <1>;
+		dpcm-playback = <1>;
+		be-id = <0>;
+		dai-format = "i2s";
+		multi-codecs = <4>;
+		plat {
+			sound-dai = <&sprd_route_pcm>;
+		};
+		cpu {
+			sound-dai = <&vbc_v4 42>;
+		};
+		codec {
+			sound-dai = <&aw882xx_smartpa_left_up>,
+				    <&aw882xx_smartpa_right_down>,
+				    <&aw882xx_smartpa_right_up>,
+				    <&aw882xx_smartpa_left_down>;
+		};
+	};
+};
+
+/*
+ * AW88266A smart PAs. All four share one reset line; the driver lets the
+ * first device own it. Pads are left as configured by the bootloader.
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	aw882xx_smartpa_left_up: amplifier@34 {
+		compatible = "awinic,aw882xx_smartpa";
+		#sound-dai-cells = <0>;
+		reg = <0x34>;
+		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_HIGH>;
+		dc-flag = <0>;
+		sync-flag = <0>;
+		aw-cali-mode = "aw_attr";
+		sound-channel = <0>;
+		spin-data = "l l r r";
+		spin-mode = "reg_spin";
+	};
+
+	aw882xx_smartpa_right_down: amplifier@35 {
+		compatible = "awinic,aw882xx_smartpa";
+		#sound-dai-cells = <0>;
+		reg = <0x35>;
+		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_HIGH>;
+		dc-flag = <0>;
+		sync-flag = <0>;
+		aw-cali-mode = "aw_attr";
+		sound-channel = <1>;
+		spin-data = "r r l l";
+		spin-mode = "reg_spin";
+	};
+
+	aw882xx_smartpa_right_up: amplifier@36 {
+		compatible = "awinic,aw882xx_smartpa";
+		#sound-dai-cells = <0>;
+		reg = <0x36>;
+		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_HIGH>;
+		dc-flag = <0>;
+		sync-flag = <0>;
+		aw-cali-mode = "aw_attr";
+		sound-channel = <1>;
+		spin-data = "r l l r";
+		spin-mode = "reg_spin";
+	};
+
+	aw882xx_smartpa_left_down: amplifier@37 {
+		compatible = "awinic,aw882xx_smartpa";
+		#sound-dai-cells = <0>;
+		reg = <0x37>;
+		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_HIGH>;
+		dc-flag = <0>;
+		sync-flag = <0>;
+		aw-cali-mode = "aw_attr";
+		sound-channel = <0>;
+		spin-data = "l r r l";
+		spin-mode = "reg_spin";
+	};
+};
+
+/*
+ * Trusty TEE (tos-mem@94040000), same layout as the stock tree. The trusty
+ * SGI is mapped by the irq driver through the default interrupt parent, so
+ * no interrupt-templates are needed. Disable at boot with trusty.disable=1,
+ * limit with trusty.stage=<1..4>.
+ */
+/ {
+	trusty {
+		compatible = "android,trusty-smc-v1";
+
+		irq {
+			compatible = "android,trusty-irq-v1";
+		};
+
+		virtio {
+			compatible = "android,trusty-virtio-v1";
+		};
+
+		log {
+			compatible = "android,trusty-log-v1";
+		};
+
+		sprd-tshm {
+			compatible = "sprd,tshm";
+			sprd,memory-region-path = "/reserved-memory/sh-mem@9a000000";
+		};
+	};
+};
+
+/*
+ * /proc/pmic loader interface for the pm_sys image. The CM4 DDR is only
+ * written while user space has armed the interface, inside the window the
+ * kernelbootcp trusted application opens; nothing here touches the reset.
+ * sprd,sipc names the device whose SIPC channels get their open request
+ * repeated once the loader reports the coprocessor started, and whose syscon
+ * handles tell the state of the SP subsystem. Disable at boot with
+ * sprd_pmic_proc.disable=1.
+ *
+ * sprd,name and reg are for the boot loader: it looks for the first node
+ * below the root whose sprd,name is "pmic", adds the CM4 boot stub to it as
+ * sprd,iram-data and sprd,iram-dsize and takes the address of the SP IRAM
+ * from the first two cells of reg. It then reads the reg of the node whose
+ * cproc,name is "pm_sys" with the cell counts of the "pmic" node, as in the
+ * vendor tree where that node is its child. No driver matches on either
+ * property and the child node has no compatible. The driver writes the stub
+ * it finds here to the IRAM, or its built-in copy when the tree the kernel
+ * runs on did not go through the boot loader.
+ */
+/ {
+	pmic-proc {
+		compatible = "sprd,pmsys-proc-loader";
+		sprd,name = "pmic";
+		reg = <0x0 0x800000 0x0 0x1000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		memory-region = <&pmsys_region>;
+		sprd,sipc = <&pmsys>;
+
+		pm-sys@88040000 {
+			cproc,name = "pm_sys";
+			reg = <0x88040000 0x200000>;
+		};
+	};
+};
+
+/*
+ * The sensor hub as the vendor sensor HAL knows it: one IIO device below
+ * /sys/devices/platform/sprd-sensorhub which hands every message of the hub
+ * to user space, and a control node in /sys/class/sprd_sensorhub. It reaches
+ * the hub through the "shub_main" and "shub_nowakeup" endpoints of SIPC
+ * channel 4 of &pmsys, which appear once the hub has opened that channel.
+ */
+/ {
+	sprd-sensorhub {
+		compatible = "sprd,sharkl5Pro-sensorhub", "sprd,sensor-hub";
+	};
+};
+
+&i2c0 {
+	status = "okay";
+	clock-frequency = <400000>;
+};
+
+&i2c1 {
+	status = "okay";
+	clock-frequency = <400000>;
+};
+
+/ {
+	camprobe {
+		compatible = "samsung,gta8-camprobe";
+		/* shares GPIOs and supplies with the sensor slots below */
+		status = "disabled";
+		power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
+		clocks = <&mm_clk CLK_SENSOR0>, <&mm_gate CLK_MM_SENSOR0_EB>,
+			 <&mm_clk CLK_SENSOR1>, <&mm_gate CLK_MM_SENSOR1_EB>,
+			 <&mm_clk CLK_SENSOR1>, <&mm_gate CLK_MM_SENSOR1_EB>;
+		clock-names = "mclk0", "eb0", "mclk1", "eb1", "mclk2", "eb2";
+		i2c-buses = <&i2c0>, <&i2c1>, <&i2c0>;
+		vddio-supply = <&vddcamio>;
+		avdd0-supply = <&vddcama0>;
+		dvdd0-supply = <&vddcamd0>;
+		avdd1-supply = <&vddcama1>;
+		dvdd1-supply = <&vddcamd1>;
+		avdd2-supply = <&vddcama1>;
+		dvdd2-supply = <&vddcamd1>;
+		reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_HIGH>,
+			      <&ap_gpio 41 GPIO_ACTIVE_HIGH>,
+			      <&ap_gpio 45 GPIO_ACTIVE_HIGH>;
+		pwdn-gpios = <&ap_gpio 46 GPIO_ACTIVE_HIGH>,
+			     <&ap_gpio 40 GPIO_ACTIVE_HIGH>,
+			     <0>;
+	};
+};
+
+/*
+ * Vendor camera interface (/dev/sprd_sensor): MM bus sequencing, CSI-2
+ * receivers and the two sensor slots. Sensor "reg" values are placeholders,
+ * the real slave address is set from user space.
+ */
+/ {
+	mm_domain: mm-domain {
+		compatible = "sprd,mm-domain";
+		power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
+		clock-names = "clk_mm_eb", "clk_mm_ahb_eb", "clk_mm_ahb",
+			      "clk_mm_ahb_parent", "clk_mm_mtx",
+			      "clk_mm_mtx_parent", "clk_isppll";
+		clocks = <&aonapb_gate CLK_MM_EB>,
+			 <&mm_gate CLK_MM_CKG_EB>,
+			 <&mm_clk CLK_MM_AHB>,
+			 <&pll2 CLK_TWPLL_153M6>,
+			 <&mm_clk CLK_MM_MTX>,
+			 <&pll2 CLK_TWPLL_512M>,
+			 <&pll2 CLK_ISPPLL_468M>;
+		sprd,mm-ahb-syscon = <&mm_ahb_regs>;
+		/* vendor mm_qos_threshold (qos@5) */
+		sprd,arqos-threshold = <6>;
+		sprd,awqos-threshold = <6>;
+	};
+
+	mipi-csi-phy0 {
+		compatible = "sprd,mipi-csi-phy";
+		sprd,phyid = <0>;
+		sprd,phyname = "4lane";
+		status = "disabled";
+	};
+
+	mipi-csi-phy1 {
+		compatible = "sprd,mipi-csi-phy";
+		sprd,phyid = <1>;
+		sprd,phyname = "2p2";
+		status = "disabled";
+	};
+
+	mipi-csi-phy1-m {
+		compatible = "sprd,mipi-csi-phy";
+		sprd,phyid = <3>;
+		sprd,phyname = "2p2_m";
+		status = "disabled";
+	};
+
+	mipi-csi-phy1-s {
+		compatible = "sprd,mipi-csi-phy";
+		sprd,phyid = <4>;
+		sprd,phyname = "2p2_s";
+		status = "disabled";
+	};
+
+	mipi-csi-phy2 {
+		compatible = "sprd,mipi-csi-phy";
+		sprd,phyid = <2>;
+		sprd,phyname = "2lane";
+		status = "disabled";
+	};
+};
+
+&soc {
+	dcam_qos: cam-qos-dcam {
+		arqos = [0a];
+		awqos-high = [0d];
+		awqos-low = [0c];
+	};
+
+	isp_qos: cam-qos-isp {
+		awqos-high = [07];
+		awqos-low = [06];
+		arqos-high = [07];
+		arqos-low = [06];
+	};
+
+	isp: isp@62000000 {
+		compatible = "sprd,isp";
+		reg = <0 0x62000000 0 0x100000>;
+		interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts_name = "ispch0", "ispch1";
+		clock-names = "isp_eb", "isp_axi_eb", "isp_clk",
+			      "isp_clk_256m", "isp_clk_307m2", "isp_clk_384m",
+			      "isp_clk_468m", "isp_clk_512m", "isp_clk_parent";
+		clocks = <&mm_gate CLK_MM_ISP_EB>,
+			 <&mm_gate CLK_ISP_AHB_EB>,
+			 <&mm_clk CLK_ISP>,
+			 <&pll2 CLK_TWPLL_256M>,
+			 <&pll2 CLK_TWPLL_307M2>,
+			 <&pll2 CLK_TWPLL_384M>,
+			 <&pll2 CLK_ISPPLL_468M>,
+			 <&pll2 CLK_TWPLL_512M>,
+			 <&pll2 CLK_TWPLL_512M>;
+		reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+			 MASK_MM_AHB_RF_ISP_SOFT_RST>;
+		isp_ahb_reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+				 MASK_MM_AHB_RF_ISP_AHB_SOFT_RST>;
+		isp_vau_reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+				 MASK_MM_AHB_RF_ISP_VAU_SOFT_RST>;
+		isp_enable = <&mm_ahb_regs REG_MM_AHB_RF_AHB_EB
+			      MASK_MM_AHB_RF_ISP_EB>;
+		sprd,cam-ahb-syscon = <&mm_ahb_regs>;
+		sprd,isp-count = <1>;
+		sprd,iommu = <&iommu_isp>;
+		isp_qos = <&isp_qos>;
+	};
+
+	iommu_isp: iommu@620ff000 {
+		compatible = "sprd,iommuvau-isp";
+		reg = <0 0x620ff000 0 0x100>;
+		sprd,iova-base = <0x40000000>;
+		sprd,iova-size = <0x20000000>;
+	};
+
+	dcam: dcam@62900000 {
+		compatible = "sprd,sharkl5pro-cam";
+		reg = <0 0x62900000 0 0x1000>,
+		      <0 0x62901000 0 0x1000>,
+		      <0 0x62902000 0 0x1000>,
+		      <0 0x62903000 0 0x1000>;
+		reg-names = "dcam0_reg", "dcam1_reg", "dcam2_reg",
+			    "axi_ctrl_reg";
+		interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "dcam0", "dcam1", "dcam2";
+		clock-names = "dcam_eb", "dcam_clk", "dcam_clk_192m",
+			      "dcam_clk_256m", "dcam_clk_307m2",
+			      "dcam_clk_384m", "dcam_clk_468m",
+			      "dcam_clk_parent", "dcam_axi_eb", "dcam_axi_clk",
+			      "dcam_axi_clk_256m", "dcam_axi_clk_307m2",
+			      "dcam_axi_clk_384m", "dcam_axi_clk_468m",
+			      "dcam_axi_clk_parent";
+		clocks = <&mm_gate CLK_MM_DCAM_EB>,
+			 <&mm_clk CLK_DCAM_IF>,
+			 <&pll2 CLK_TWPLL_192M>,
+			 <&pll2 CLK_TWPLL_256M>,
+			 <&pll2 CLK_TWPLL_307M2>,
+			 <&pll2 CLK_TWPLL_384M>,
+			 <&pll2 CLK_ISPPLL_468M>,
+			 <&pll2 CLK_ISPPLL_468M>,
+			 <&mm_gate CLK_DCAM_AXI_EB>,
+			 <&mm_clk CLK_DCAM_AXI>,
+			 <&pll2 CLK_TWPLL_256M>,
+			 <&pll2 CLK_TWPLL_307M2>,
+			 <&pll2 CLK_TWPLL_384M>,
+			 <&pll2 CLK_ISPPLL_468M>,
+			 <&pll2 CLK_ISPPLL_468M>;
+		dcam_all_reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+				  MASK_MM_AHB_RF_DCAM_ALL_SOFT_RST>;
+		dcam0_reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+			       MASK_MM_AHB_RF_DCAM0_SOFT_RST>;
+		dcam1_reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+			       MASK_MM_AHB_RF_DCAM1_SOFT_RST>;
+		dcam2_reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+			       MASK_MM_AHB_RF_DCAM2_SOFT_RST>;
+		sprd,cam-ahb-syscon = <&mm_ahb_regs>;
+		sprd,isp = <&isp>;
+		sprd,dcam-count = <3>;
+		sprd,dcam-superzoom = <2>;
+		sprd,project-id = <3>;
+		sprd,iommu = <&iommu_dcam>;
+		dcam_qos = <&dcam_qos>;
+	};
+
+	iommu_dcam: iommu@6290f000 {
+		compatible = "sprd,iommuvau-dcam";
+		reg = <0 0x6290f000 0 0x100>;
+		sprd,iova-base = <0x40000000>;
+		sprd,iova-size = <0x40000000>;
+	};
+
+	jpg: jpg-codec@62700000 {
+		compatible = "sprd,sharkl5pro-jpg";
+		reg = <0 0x62700000 0 0xc000>;
+		interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "jpg_domain_eb", "jpg_dev_eb", "jpg_ckg_eb",
+			      "jpg_clk", "clk_src_76m8", "clk_src_128m",
+			      "clk_src_256m", "clk_src_384m";
+		clocks = <&aonapb_gate CLK_MM_EB>,
+			 <&mm_gate CLK_MM_JPG_EB>,
+			 <&mm_gate CLK_MM_CKG_EB>,
+			 <&mm_clk CLK_JPG>,
+			 <&pll2 CLK_TWPLL_76M8>,
+			 <&pll2 CLK_TWPLL_128M>,
+			 <&pll2 CLK_TWPLL_256M>,
+			 <&pll2 CLK_TWPLL_384M>;
+		reset = <&mm_ahb_regs REG_MM_AHB_RF_AHB_RST
+			 MASK_MM_AHB_RF_JPG_SOFT_RST>;
+		sprd,iommu = <&iommu_jpg>;
+		status = "okay";
+	};
+
+	iommu_jpg: iommu@62700300 {
+		compatible = "sprd,iommuvau-jpg";
+		reg = <0 0x62700300 0 0x100>;
+		sprd,iova-base = <0x60000000>;
+		sprd,iova-size = <0x10000000>;
+		status = "okay";
+	};
+
+	cpp_qos: cam-qos-cpp {
+		awrqos = [01];
+	};
+
+	cpp: cpp@62800000 {
+		compatible = "sprd,cpp";
+		reg = <0 0x62800000 0 0x1000>;
+		interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "cpp_eb", "cpp_axi_eb", "cpp_clk",
+			      "cpp_clk_parent";
+		clocks = <&mm_gate CLK_MM_CPP_EB>,
+			 <&mm_gate CLK_MM_ISP_EB>,
+			 <&mm_clk CLK_CPP>,
+			 <&pll2 CLK_TWPLL_384M>;
+		sprd,cam-ahb-syscon = <&mm_ahb_regs>;
+		sprd,iommu = <&iommu_cpp>;
+		cpp_qos = <&cpp_qos>;
+		status = "okay";
+	};
+
+	iommu_cpp: iommu@62800200 {
+		compatible = "sprd,iommuvau-cpp";
+		reg = <0 0x62800200 0 0x100>;
+		sprd,iova-base = <0x40000000>;
+		sprd,iova-size = <0x20000000>;
+		status = "okay";
+	};
+
+	vsp_qos: vsp-qos {
+		awqos = [01];
+		arqos-high = [07];
+		arqos-low = [01];
+	};
+
+	/*
+	 * Video codec, in the PD_AP_VSP power domain: switched by its driver
+	 * through the PMU, as the vendor kernel does.
+	 */
+	vsp: video-codec@20500000 {
+		compatible = "sprd,sharkl5pro-vsp";
+		reg = <0 0x20500000 0 0xc000>;
+		interrupts = <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "clk_ahb_gate_vsp_eb", "clk_vsp",
+			      "clk_src_256m", "clk_src_307m2", "clk_src_384m";
+		clocks = <&apahb_gate CLK_VSP_EB>,
+			 <&ap_clk CLK_VSP>,
+			 <&pll2 CLK_TWPLL_256M>,
+			 <&pll2 CLK_TWPLL_307M2>,
+			 <&pll2 CLK_TWPLL_384M>;
+		reset = <&ap_ahb_regs REG_AP_AHB_RF_AHB_RST
+			 (MASK_AP_AHB_RF_VSP_SOFT_RST |
+			  MASK_AP_AHB_RF_VSP_GLOBAL_SOFT_RST)>;
+		pmu-vsp-force-shutdown = <&pmu_apb_regs
+			 REG_PMU_APB_RF_PD_AP_VSP_CFG
+			 MASK_PMU_APB_RF_PD_AP_VSP_FORCE_SHUTDOWN>;
+		pmu-vsp-auto-shutdown = <&pmu_apb_regs
+			 REG_PMU_APB_RF_PD_AP_VSP_CFG
+			 MASK_PMU_APB_RF_PD_AP_VSP_AUTO_SHUTDOWN_EN>;
+		pmu-pwr-status = <&pmu_apb_regs
+			 REG_PMU_APB_RF_PWR_STATUS0_DBG
+			 MASK_PMU_APB_RF_PD_AP_VSP_STATE>;
+		vsp-domain-eb = <&aon_apb_regs REG_AON_APB_RF_APB_EB1
+			 MASK_AON_APB_RF_AP_SYST_EB>;
+		sprd,iommu = <&iommu_vsp>;
+		sprd,qos = <&vsp_qos>;
+		status = "okay";
+	};
+
+	iommu_vsp: iommu@20500000 {
+		compatible = "sprd,iommuvau-vsp";
+		reg = <0 0x20500000 0 0x80>;
+		sprd,iova-base = <0x20000000>;
+		sprd,iova-size = <0x10000000>;
+		status = "okay";
+	};
+
+	csi0: csi00@62300000 {
+		compatible = "sprd,csi-controller";
+		reg = <0 0x62300000 0 0x1000>;
+		interrupts = <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 48 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "clk_mipi_csi_gate_eb", "clk_csi_eb",
+			      "mipi_csi_src_eb";
+		clocks = <&mm_gate CLK_MM_MIPI_CSI0_EB>,
+			 <&mm_gate CLK_MM_CSI0_EB>,
+			 <&mm_clk CLK_MIPI_CSI0>;
+		sprd,aon-apb-syscon = <&aon_apb_regs>;
+		sprd,cam-ahb-syscon = <&mm_ahb_regs>;
+		sprd,anlg_phy_g10_controller = <&anlg_phy_g10_regs>;
+		sprd,csi-id = <0>;
+		sprd,dcam-id = <0>;
+		sprd,ip-version = <0x200>;
+	};
+
+	csi1: csi01@62400000 {
+		compatible = "sprd,csi-controller";
+		reg = <0 0x62400000 0 0x1000>;
+		interrupts = <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 52 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "clk_mipi_csi_gate_eb", "clk_csi_eb",
+			      "mipi_csi_src_eb";
+		clocks = <&mm_gate CLK_MM_MIPI_CSI1_EB>,
+			 <&mm_gate CLK_MM_CSI1_EB>,
+			 <&mm_clk CLK_MIPI_CSI1>;
+		sprd,aon-apb-syscon = <&aon_apb_regs>;
+		sprd,cam-ahb-syscon = <&mm_ahb_regs>;
+		sprd,anlg_phy_g10_controller = <&anlg_phy_g10_regs>;
+		sprd,csi-id = <1>;
+		sprd,dcam-id = <1>;
+		sprd,ip-version = <0x200>;
+	};
+};
+
+&i2c0 {
+	sensor_main: sensor-main@20 {
+		compatible = "sprd,sensor-main";
+		reg = <0x20>;
+		clock-names = "clk_src", "sensor_eb", "clk_96m", "clk_76m8",
+			      "clk_48m", "clk_26m";
+		clocks = <&mm_clk CLK_SENSOR0>, <&mm_gate CLK_MM_SENSOR0_EB>,
+			 <&pll2 CLK_TWPLL_96M>, <&pll2 CLK_TWPLL_76M8>,
+			 <&pll2 CLK_TWPLL_48M>, <&ext_26m>;
+		vddio-supply = <&vddcamio>;
+		vddcama-supply = <&vddcama0>;
+		vddcamd-supply = <&vddcamd0>;
+		vddcammot-supply = <&vddcammot>;
+		reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_HIGH>;
+		power-down-gpios = <&ap_gpio 46 GPIO_ACTIVE_HIGH>;
+		sprd,phyid = <0>;
+		csi = <&csi0>;
+	};
+
+	sensor_sub: sensor-sub@5a {
+		compatible = "sprd,sensor-sub";
+		reg = <0x5a>;
+		clock-names = "clk_src", "sensor_eb", "clk_96m", "clk_76m8",
+			      "clk_48m", "clk_26m";
+		clocks = <&mm_clk CLK_SENSOR1>, <&mm_gate CLK_MM_SENSOR1_EB>,
+			 <&pll2 CLK_TWPLL_96M>, <&pll2 CLK_TWPLL_76M8>,
+			 <&pll2 CLK_TWPLL_48M>, <&ext_26m>;
+		vddio-supply = <&vddcamio>;
+		vddcama-supply = <&vddcama1>;
+		vddcamd-supply = <&vddcamd1>;
+		vddcammot-supply = <&vddcammot>;
+		reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_HIGH>;
+		sprd,phyid = <2>;
+		csi = <&csi1>;
+	};
+};

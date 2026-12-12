@@ -1,0 +1,28 @@
+#
+# SPRD Sensor Hub drivers configuration
+#
+
+menu "Spreadtrum Sensor Hub"
+
+config SPRD_SENSOR_HUB
+	bool "Spreadtrum Sensor Hub"
+	depends on RPMSG_SPRD_SIPC
+	depends on IIO_SPRD_SHUB=n
+	select IIO_BUFFER
+	select IIO_KFIFO_BUF
+	select IIO_TRIGGER
+	help
+	  Support Sensor hub Feature
+
+	  This is the vendor sensor hub driver, with the sysfs and IIO
+	  interface the vendor sensor HAL expects: every message of the hub
+	  is handed to user space as one 40 byte record of a single IIO
+	  device. It talks to the hub through the rpmsg endpoints of the
+	  SIPC pipe and excludes the per-sensor IIO drivers, which bind to
+	  the same endpoints.
+
+	  The driver has to be built in: its sysfs nodes are given to the
+	  HAL by init before any module is loaded, and the module parameters
+	  are expected below /sys/module/shub_core.
+
+endmenu

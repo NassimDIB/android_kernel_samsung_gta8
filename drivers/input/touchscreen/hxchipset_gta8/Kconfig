@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config TOUCHSCREEN_HIMAX_HX83102_GTA8
+	bool "Himax HX83102E TDDI touchscreen (Samsung Galaxy Tab A8)"
+	depends on SPI && OF
+	select FW_LOADER
+	help
+	  Say Y here to enable the Himax HX83102E in-cell touch controller
+	  found on the HSD/INX panels of the Samsung Galaxy Tab A8. The
+	  controller has no flash: its firmware is downloaded at each power up.

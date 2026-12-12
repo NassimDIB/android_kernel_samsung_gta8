@@ -34,6 +34,7 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <linux/dma-direction.h>
 #include <linux/kref.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-resv.h>
@@ -223,6 +224,18 @@ struct drm_gem_object_funcs {
 	 * Called by drm_show_memory_stats().
 	 */
 	size_t (*rss)(struct drm_gem_object *obj);
+
+	/**
+	 * @cpu_access:
+	 *
+	 * Called when userspace brackets its CPU access to the exported
+	 * dma-buf with DMA_BUF_IOCTL_SYNC. @begin is true at the start of the
+	 * access and false at its end.
+	 *
+	 * This callback is optional.
+	 */
+	int (*cpu_access)(struct drm_gem_object *obj,
+			  enum dma_data_direction dir, bool begin);
 
 	/**
 	 * @vm_ops:

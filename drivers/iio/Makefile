@@ -25,6 +25,7 @@ obj-y += buffer/
 obj-y += cdc/
 obj-y += chemical/
 obj-y += common/
+obj-y += sprd_hub/
 obj-y += dac/
 obj-y += dummy/
 obj-y += gyro/

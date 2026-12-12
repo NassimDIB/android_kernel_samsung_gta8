@@ -62,6 +62,14 @@ static int cpu_psci_cpu_disable(unsigned int cpu)
 	if (psci_tos_resident_on(cpu))
 		return -EPERM;
 
+	/*
+	 * The trusted OS may also need this CPU just for now. Do not ask once
+	 * the system is going down: the secure side has nothing left to wait
+	 * for then, and the shutdown path cannot cope with a CPU that stays.
+	 */
+	if (system_state <= SYSTEM_RUNNING && !psci_tos_allows_power_down(cpu))
+		return -EPERM;
+
 	return 0;
 }
 

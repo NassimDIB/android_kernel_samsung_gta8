@@ -1,183 +1,80 @@
-# How do I submit patches to Android Common Kernels
+# Linux 7.1 Mainline for Samsung Galaxy Tab A8 10.5 (SM-X200 / SM-X207)
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-a persuasive case.
+Linux 7.1.0-rc1 mainline kernel bring-up for Samsung Galaxy Tab A8 10.5 (2021) based on the Unisoc Tiger T618 SoC (`ums512_25c10` / `sharkl5pro`).
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+> **Current Milestone: Native Linux Desktop Booting**  
+> Boots native Ubuntu 24.04 LTS (Noble Numbat) arm64 on the internal eMMC (`/dev/mmcblk3p56`) directly into a full KDE Plasma Wayland session with hardware-accelerated 3D rendering (Panfrost Mali-G52 MC2), native 1200x1920 @ 60 Hz KMS display, and responsive 10-point multi-touch (Novatek NT36523B TDDI).
 
-# Common Kernel patch requirements
+---
 
-- All patches must conform to the Linux kernel coding standards and pass `scripts/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+## Hardware Status
 
-Additional requirements are listed below based on patch type
+| Subsystem | Component | Status | Details |
+|---|---|---|---|
+| **Bootloader Handoff** | Stock Samsung LK | ✅ Working | Relocated 2 MiB stub (`reloc.S`), AVB 64 MiB hash footer, `dtbo-noop.img` |
+| **Display (KMS)** | Unisoc DPU r4p0 | ✅ Working | Native atomic KMS driver (`ums512_dpu_kms.c`), adopts LK MIPI-DSI, native 1200x1920 @ 60 Hz |
+| **3D Acceleration** | Mali-G52 MC2 | ✅ Working | `panfrost` (`card1` / `renderD128`), paired with DPU KMS (`card0`) under Wayland / KWin |
+| **Touchscreen** | Novatek NT36523B TDDI | ✅ Working | SPI2 (`0x70a00000`, `spi2.1`), autoloads `nt36523b_qc_inx_fw.bin`, 10-point multi-touch |
+| **USB Peripheral** | MUSB / CDC ACM | ✅ Working | USB Gadget serial console on host `/dev/ttyACM0` (`/dev/ttyGS0` device) |
+| **Fuel Gauge / Battery** | SC2730 FGU | ⚠️ In Progress | DT node mapped (`sprd,sc2730-fgu` @ `0x4002e000`), battery monitoring driver in progress |
+| **USB Host / OTG** | MUSB Dual-Role | ⚠️ In Progress | Controller mapped; Type-C VBUS role switching under test |
+| **Audio** | SC2730 Codec + AW88266 | ❌ WIP | SIPC/AGDSP loads; machine sound card and codec DAI links pending |
+| **Wi-Fi / Bluetooth** | Unisoc Marlin3-Lite (SC2355) | ❌ WIP | WCN bus probes; SDIO DT nodes and cfg80211 driver (`sprdwl_ng`) port pending |
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+See **`tools/gta8-bringup/BRINGUP-NOTES.md`** for detailed register maps, errata, timing fixes, and driver architecture.
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - if applicable, prefer to cherry-pick the commit from the corresponding LTS branch.
-    - append new signature tags (e.g. `Bug:`, `Change-Id:`, etc.) at the end to keep the
-      chronological order.
-    - Example:
-        - if the upstream commit message is
+---
+
+## Repository Structure
+
+- `arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts`: Target device tree (touchscreen, DPU, GPU, PMIC, memory reserves).
+- `arch/arm64/boot/dts/sprd/ums512.dtsi`: SoC core dtsi (SPI2, DPU, HSIC/PHY, clocks, interrupts).
+- `arch/arm64/configs/gta8_defconfig`: Dedicated defconfig (256 MiB CMA, DPU KMS, Panfrost, Novatek TS, no top-DVFS).
+- `drivers/gpu/drm/sprd/ums512_dpu_kms.c`: Native DRM KMS driver for Unisoc DPU r4p0.
+- `drivers/input/touchscreen/novatek_nt36xxx/`: Novatek NT36523B SPI touchscreen driver with Samsung-specific trimming.
+- `tools/gta8-bringup/`:
+  - `build.sh`: Orchestrates kernel build, initramfs packing, and image packaging.
+  - `mkbootimg-gta8.sh`: Packages `boot.img` with LK-compliant header, DTB table, reloc stub, and AVB footer.
+  - `initramfs-init`: Lightweight bring-up init script (auto-detects rootfs on eMMC `/dev/mmcblk3p56`, handles fallback shell).
+  - `BRINGUP-NOTES.md`: Comprehensive bring-up documentation and hardware notes.
+
+---
+
+## Building and Flashing
+
+### 1. Host Dependencies
+Cross compiler (`aarch64-linux-gnu-gcc`), `bc`, `cpio`, `gzip`, `python3`, `mkbootimg`, `mkdtboimg`, `avbtool` (`android-tools`), `adb`.
+
+### 2. Neutralise Stock DTBO (One-time step)
+Stock Samsung LK merges overlays from the `dtbo` partition that reference vendor kernel 4.14 nodes and crash mainline. Flash the empty matching dtbo table once:
+```bash
+tools/gta8-bringup/build.sh --flash-dtbo
 ```
-        important patch from upstream
+*(Automatically backs up stock dtbo to `dtbo-stock-backup.img` before writing)*.
 
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+### 3. Build & Flash Kernel
+With the tablet connected in recovery mode (`adb root`):
+```bash
+tools/gta8-bringup/build.sh --flash
 ```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+This builds `Image`, compiles `sprd/ums512-samsung-gta8.dtb`, packages `boot-gta8.img` with AVB signature, and flashes `/dev/block/by-name/boot`.
 
-        This is the detailed description of the important patch
+---
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+## Userspace & Wayland Setup (KDE Plasma on Ubuntu 24.04)
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+The rootfs is placed on partition 56 of the internal eMMC (`/dev/mmcblk3p56`, or `/dev/block/mmcblk0p56` in recovery).
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+### Environment Configuration (`/etc/environment`)
+To ensure KWin / Wayland correctly binds to the DPU KMS scanout while dispatching 3D rendering to Panfrost:
+```bash
+KWIN_DRM_DEVICES=/dev/dri/card0
+KWIN_FORCE_SW_CURSOR=1
+KWIN_DRM_USE_MODIFIERS=0
+QT_QPA_PLATFORM=wayland;xcb
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
-
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`.
-This must be a branch on a tree which is normally merged into Linus's tree and is not rebased. For
-example, don't use `linux-next` which is rebased and never directly merged into Linus's tree, but
-you *can* use SHAs from `net` *or* `net-next`, which are merged into Linus's tree at various points
-in the release.
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If a patch has been submitted to the community, but rejected, do NOT use the
-  `FROMLIST:` tag to try to hide this fact.  Use the `ANDROID:` tag as
-  described below as this must be considered as an Android-specific submission,
-  not an upstream submission as the community will not accept these changes
-  as-is.
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
-## Requirements for revert patches:
-
-- Add a reason for the revert
-- Do not delete or modify the revert information that is generated when using
-`git revert`
-- If modifications have been made after creating the revert, include a list of
-these in the commit message
-- Example:
-```
-        Revert "ANDROID: fix android-specific bug in foobar.c"
-
-        This reverts commit a57a7913f53e34c8a8d905444b126b3316146e69.
-
-        Reason for revert: Breaks a lot of internal tests
-
-        Additional modifications: Resolved merge conflicts
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+### Touchscreen Firmware
+Place Novatek firmware files in `/lib/firmware/`:
+- `nt36523b_qc_inx_fw.bin` (symlinked as `novatek_ts_fw.bin`)
+- `nt36523b_qc_inx_mp.bin`

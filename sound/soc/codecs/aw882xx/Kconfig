@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SND_SOC_AW882XX
+	tristate "SoC Audio for awinic aw882xx series (vendor driver)"
+	depends on I2C && OF
+	depends on GPIOLIB
+	select FW_LOADER
+	help
+	  This option enables support for the Awinic aw882xx series
+	  Smart PA (aw88266a and friends) using the vendor v1.8.0 driver,
+	  as found on the Samsung Galaxy Tab A8 (SM-X200).
+
+	  The register profiles are loaded from aw882xx_pid_*_acf.bin.

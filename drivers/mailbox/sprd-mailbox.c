@@ -9,6 +9,7 @@
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/mailbox/sprd-mailbox.h>
 #include <linux/mailbox_controller.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -24,7 +25,8 @@
 #define SPRD_MBOX_IRQ_STS	0x18
 #define SPRD_MBOX_IRQ_MSK	0x1c
 #define SPRD_MBOX_LOCK		0x20
-#define SPRD_MBOX_FIFO_DEPTH	0x24
+#define SPRD_MBOX_FIFO_DEPTH	0x24 /* outbox only */
+#define SPRD_MBOX_IN_FIFO_STS2	0x24 /* inbox only, revision 2 */
 
 /* Bit and mask definition for inbox's SPRD_MBOX_FIFO_STS register */
 #define SPRD_INBOX_FIFO_DELIVER_MASK		GENMASK(23, 16)
@@ -32,8 +34,18 @@
 #define SPRD_INBOX_FIFO_DELIVER_SHIFT		16
 #define SPRD_INBOX_FIFO_BUSY_MASK		GENMASK(7, 0)
 
+/* Bit and mask definition for R2 inbox's SPRD_MBOX_FIFO_RST register */
+#define SPRD_INBOX_R2_FIFO_OVERFLOW_DELIVER_RST	GENMASK(31, 0)
+
+/* Bit and mask definition for R2 inbox's SPRD_MBOX_FIFO_STS register */
+#define SPRD_INBOX_R2_FIFO_DELIVER_MASK		GENMASK(15, 0)
+
+/* Bit and mask definition for SPRD_MBOX_IN_FIFO_STS2 register */
+#define SPRD_INBOX_R2_FIFO_OVERFLOW_MASK	GENMASK(31, 16)
+#define SPRD_INBOX_R2_FIFO_BUSY_MASK		GENMASK(15, 0)
+
 /* Bit and mask definition for SPRD_MBOX_IRQ_STS register */
-#define SPRD_MBOX_IRQ_CLR			BIT(0)
+#define SPRD_MBOX_IRQ_CLR			GENMASK(31, 0)
 
 /* Bit and mask definition for outbox's SPRD_MBOX_FIFO_STS register */
 #define SPRD_OUTBOX_FIFO_FULL			BIT(2)
@@ -52,8 +64,18 @@
 #define SPRD_OUTBOX_FIFO_IRQ_MASK		GENMASK(4, 0)
 
 #define SPRD_OUTBOX_BASE_SPAN			0x1000
-#define SPRD_MBOX_CHAN_MAX			8
-#define SPRD_SUPP_INBOX_ID_SC9863A		7
+#define SPRD_MBOX_R1_CHAN_MAX			8
+#define SPRD_MBOX_R2_CHAN_MAX			16
+
+enum sprd_mbox_version {
+	SPRD_MBOX_R1,
+	SPRD_MBOX_R2,
+};
+
+struct sprd_mbox_info {
+	enum sprd_mbox_version version;
+	unsigned long supp_id;
+};
 
 struct sprd_mbox_priv {
 	struct mbox_controller	mbox;
@@ -64,10 +86,19 @@ struct sprd_mbox_priv {
 	void __iomem		*supp_base;
 	u32			outbox_fifo_depth;
 
+	const struct sprd_mbox_info *info;
+
 	struct mutex		lock;
+	/* Serializes the inbox register sequence across channels */
+	spinlock_t		inbox_lock;
 	u32			refcnt;
-	struct mbox_chan	chan[SPRD_MBOX_CHAN_MAX];
+	struct mbox_chan	chan[SPRD_MBOX_R2_CHAN_MAX];
 };
+
+static bool log_remote_outbox = true;
+module_param(log_remote_outbox, bool, 0644);
+MODULE_PARM_DESC(log_remote_outbox,
+		 "Also read the status registers of the remote core's own outbox and inbox when logging the mailbox state");
 
 static struct sprd_mbox_priv *to_sprd_mbox_priv(struct mbox_controller *mbox)
 {
@@ -102,6 +133,7 @@ static u32 sprd_mbox_get_fifo_len(struct sprd_mbox_priv *priv, u32 fifo_sts)
 
 static irqreturn_t do_outbox_isr(void __iomem *base, struct sprd_mbox_priv *priv)
 {
+	const char *box = base == priv->outbox_base ? "" : "supplementary ";
 	struct mbox_chan *chan;
 	u32 fifo_sts, fifo_len, msg[2];
 	int i, id;
@@ -119,12 +151,24 @@ static irqreturn_t do_outbox_isr(void __iomem *base, struct sprd_mbox_priv *priv
 		msg[1] = readl(base + SPRD_MBOX_MSG_HIGH);
 		id = readl(base + SPRD_MBOX_ID);
 
-		chan = &priv->chan[id];
-		if (chan->cl)
-			mbox_chan_received_data(chan, (void *)msg);
-		else
+		/*
+		 * A message from a core nobody listens to is dropped, but say
+		 * what it was: it is the only trace of a remote processor
+		 * talking on an identifier the device tree does not describe.
+		 */
+		if (id >= priv->mbox.num_chans) {
 			dev_warn_ratelimited(priv->dev,
-				    "message's been dropped at ch[%d]\n", id);
+					     "%soutbox: message %08x %08x from invalid core %d dropped\n",
+					     box, msg[0], msg[1], id);
+		} else {
+			chan = &priv->chan[id];
+			if (chan->cl)
+				mbox_chan_received_data(chan, (void *)msg);
+			else
+				dev_warn_ratelimited(priv->dev,
+						     "%soutbox: message %08x %08x from core %d dropped, no client\n",
+						     box, msg[0], msg[1], id);
+		}
 
 		/* Trigger to update outbox FIFO pointer */
 		writel(0x1, base + SPRD_MBOX_TRIGGER);
@@ -154,22 +198,34 @@ static irqreturn_t sprd_mbox_inbox_isr(int irq, void *data)
 {
 	struct sprd_mbox_priv *priv = data;
 	struct mbox_chan *chan;
-	u32 fifo_sts, send_sts, busy, id;
+	u32 fifo_sts, fifo_sts2, send_sts, busy, id;
 
 	fifo_sts = readl(priv->inbox_base + SPRD_MBOX_FIFO_STS);
 
+	if (priv->info->version == SPRD_MBOX_R2)
+		fifo_sts2 = readl(priv->inbox_base + SPRD_MBOX_IN_FIFO_STS2);
+
 	/* Get the inbox data delivery status */
-	send_sts = (fifo_sts & SPRD_INBOX_FIFO_DELIVER_MASK) >>
-		SPRD_INBOX_FIFO_DELIVER_SHIFT;
+	if (priv->info->version == SPRD_MBOX_R2) {
+		send_sts = fifo_sts & SPRD_INBOX_R2_FIFO_DELIVER_MASK;
+	} else {
+		send_sts = (fifo_sts & SPRD_INBOX_FIFO_DELIVER_MASK) >>
+			SPRD_INBOX_FIFO_DELIVER_SHIFT;
+	}
+
 	if (!send_sts) {
 		dev_warn_ratelimited(priv->dev, "spurious inbox interrupt\n");
 		return IRQ_NONE;
 	}
 
 	/* Clear FIFO delivery and overflow status first */
-	writel(fifo_sts &
-	       (SPRD_INBOX_FIFO_DELIVER_MASK | SPRD_INBOX_FIFO_OVERLOW_MASK),
-	       priv->inbox_base + SPRD_MBOX_FIFO_RST);
+	if (priv->info->version == SPRD_MBOX_R2) {
+		writel(SPRD_INBOX_R2_FIFO_OVERFLOW_DELIVER_RST,
+		       priv->inbox_base + SPRD_MBOX_FIFO_RST);
+	} else {
+		writel(fifo_sts & (SPRD_INBOX_FIFO_DELIVER_MASK | SPRD_INBOX_FIFO_OVERLOW_MASK),
+		       priv->inbox_base + SPRD_MBOX_FIFO_RST);
+	}
 
 	while (send_sts) {
 		id = __ffs(send_sts);
@@ -181,7 +237,11 @@ static irqreturn_t sprd_mbox_inbox_isr(int irq, void *data)
 		 * Check if the message was fetched by remote target, if yes,
 		 * that means the transmission has been completed.
 		 */
-		busy = fifo_sts & SPRD_INBOX_FIFO_BUSY_MASK;
+		if (priv->info->version == SPRD_MBOX_R2)
+			busy = fifo_sts2 & SPRD_INBOX_R2_FIFO_BUSY_MASK;
+		else
+			busy = fifo_sts & SPRD_INBOX_FIFO_BUSY_MASK;
+
 		if (!(busy & BIT(id)))
 			mbox_chan_txdone(chan, 0);
 	}
@@ -196,7 +256,16 @@ static int sprd_mbox_send_data(struct mbox_chan *chan, void *msg)
 {
 	struct sprd_mbox_priv *priv = to_sprd_mbox_priv(chan->mbox);
 	unsigned long id = (unsigned long)chan->con_priv;
+	unsigned long flags;
 	u32 *data = msg;
+
+	/*
+	 * All channels share the one inbox, and a message is only committed
+	 * to its target by the trigger write. The mailbox core serializes
+	 * per channel only, so two targets sending at once could otherwise
+	 * interleave here and deliver one core's message to the other.
+	 */
+	spin_lock_irqsave(&priv->inbox_lock, flags);
 
 	/* Write data into inbox FIFO, and only support 8 bytes every time */
 	writel(data[0], priv->inbox_base + SPRD_MBOX_MSG_LOW);
@@ -207,6 +276,8 @@ static int sprd_mbox_send_data(struct mbox_chan *chan, void *msg)
 
 	/* Trigger remote request */
 	writel(0x1, priv->inbox_base + SPRD_MBOX_TRIGGER);
+
+	spin_unlock_irqrestore(&priv->inbox_lock, flags);
 
 	return 0;
 }
@@ -288,12 +359,78 @@ static const struct mbox_chan_ops sprd_mbox_ops = {
 	.shutdown	= sprd_mbox_shutdown,
 };
 
+/**
+ * sprd_mbox_log_state() - log the FIFO and interrupt state behind a channel
+ * @chan: channel of a Spreadtrum mailbox, anything else is ignored
+ * @dev: device to log for
+ *
+ * Meant for clients which wait for a remote core that stays silent: the
+ * outbox of the remote tells whether it ever fetched what was sent to it, and
+ * the local outbox whether something arrived without raising an interrupt.
+ * Only status registers are read, no FIFO is advanced.
+ */
+void sprd_mbox_log_state(struct mbox_chan *chan, struct device *dev)
+{
+	struct sprd_mbox_priv *priv;
+	void __iomem *rout, *rin;
+	unsigned long id;
+	u32 sts;
+
+	if (IS_ERR_OR_NULL(chan) || chan->mbox->ops != &sprd_mbox_ops)
+		return;
+
+	priv = to_sprd_mbox_priv(chan->mbox);
+	id = (unsigned long)chan->con_priv;
+
+	dev_info(dev,
+		 "mailbox core %lu: inbox sts %#010x msk %#x, outbox sts %#010x irq %#x msk %#x\n",
+		 id, readl(priv->inbox_base + SPRD_MBOX_FIFO_STS),
+		 readl(priv->inbox_base + SPRD_MBOX_IRQ_MSK),
+		 readl(priv->outbox_base + SPRD_MBOX_FIFO_STS),
+		 readl(priv->outbox_base + SPRD_MBOX_IRQ_STS),
+		 readl(priv->outbox_base + SPRD_MBOX_IRQ_MSK));
+
+	if (priv->supp_base)
+		dev_info(dev,
+			 "mailbox core %lu: supplementary outbox sts %#010x irq %#x msk %#x\n",
+			 id, readl(priv->supp_base + SPRD_MBOX_FIFO_STS),
+			 readl(priv->supp_base + SPRD_MBOX_IRQ_STS),
+			 readl(priv->supp_base + SPRD_MBOX_IRQ_MSK));
+
+	/*
+	 * The boxes of the remote core are not registers this driver reads
+	 * otherwise, so they are only looked at on request. Only status and
+	 * mask registers are read, which has no side effect: the write and
+	 * read pointers of the remote outbox tell whether the remote fetched
+	 * what was sent to it, and the two interrupt masks are written by
+	 * the remote when it sets its mailbox up, so a change between two
+	 * reports shows that its firmware got that far. The per-core layout
+	 * used here is the revision 1 one.
+	 */
+	if (!log_remote_outbox || priv->info->version != SPRD_MBOX_R1 ||
+	    !id || id >= SPRD_MBOX_R1_CHAN_MAX)
+		return;
+
+	rout = priv->outbox_base + SPRD_OUTBOX_BASE_SPAN * id;
+	rin = priv->inbox_base + SPRD_OUTBOX_BASE_SPAN * id;
+
+	sts = readl(rout + SPRD_MBOX_FIFO_STS);
+	dev_info(dev,
+		 "mailbox core %lu: remote outbox sts %#010x irq %#x msk %#x, %u message(s) not fetched by the remote; remote inbox sts %#010x msk %#x\n",
+		 id, sts, readl(rout + SPRD_MBOX_IRQ_STS),
+		 readl(rout + SPRD_MBOX_IRQ_MSK),
+		 sprd_mbox_get_fifo_len(priv, sts),
+		 readl(rin + SPRD_MBOX_FIFO_STS),
+		 readl(rin + SPRD_MBOX_IRQ_MSK));
+}
+EXPORT_SYMBOL_GPL(sprd_mbox_log_state);
+
 static int sprd_mbox_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct sprd_mbox_priv *priv;
 	int ret, inbox_irq, outbox_irq, supp_irq;
-	unsigned long id, supp;
+	unsigned long id;
 	struct clk *clk;
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
@@ -302,6 +439,11 @@ static int sprd_mbox_probe(struct platform_device *pdev)
 
 	priv->dev = dev;
 	mutex_init(&priv->lock);
+	spin_lock_init(&priv->inbox_lock);
+
+	priv->info = of_device_get_match_data(dev);
+	if (!priv->info)
+		return -EINVAL;
 
 	/*
 	 * Unisoc mailbox uses an inbox to send messages to the target
@@ -360,12 +502,12 @@ static int sprd_mbox_probe(struct platform_device *pdev)
 			return ret;
 		}
 
-		supp = (unsigned long) of_device_get_match_data(dev);
-		if (!supp) {
+		if (!priv->info->supp_id) {
 			dev_err(dev, "no supplementary outbox specified\n");
 			return -ENODEV;
 		}
-		priv->supp_base = priv->outbox_base + (SPRD_OUTBOX_BASE_SPAN * supp);
+		priv->supp_base = priv->outbox_base +
+			(SPRD_OUTBOX_BASE_SPAN * priv->info->supp_id);
 	}
 
 	/* Get the default outbox FIFO depth */
@@ -373,11 +515,15 @@ static int sprd_mbox_probe(struct platform_device *pdev)
 		readl(priv->outbox_base + SPRD_MBOX_FIFO_DEPTH) + 1;
 	priv->mbox.dev = dev;
 	priv->mbox.chans = &priv->chan[0];
-	priv->mbox.num_chans = SPRD_MBOX_CHAN_MAX;
 	priv->mbox.ops = &sprd_mbox_ops;
 	priv->mbox.txdone_irq = true;
 
-	for (id = 0; id < SPRD_MBOX_CHAN_MAX; id++)
+	if (priv->info->version == SPRD_MBOX_R2)
+		priv->mbox.num_chans = SPRD_MBOX_R2_CHAN_MAX;
+	else
+		priv->mbox.num_chans = SPRD_MBOX_R1_CHAN_MAX;
+
+	for (id = 0; id < priv->mbox.num_chans; id++)
 		priv->chan[id].con_priv = (void *)id;
 
 	ret = devm_mbox_controller_register(dev, &priv->mbox);
@@ -389,10 +535,30 @@ static int sprd_mbox_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static const struct sprd_mbox_info sc9860_mbox_info = {
+	.version = SPRD_MBOX_R1,
+};
+
+static const struct sprd_mbox_info sc9863a_mbox_info = {
+	.version = SPRD_MBOX_R1,
+	.supp_id = 7,
+};
+
+static const struct sprd_mbox_info ums9230_mbox_info = {
+	.version = SPRD_MBOX_R2,
+	.supp_id = 6,
+};
+
+static const struct sprd_mbox_info ums512_mbox_info = {
+    .version = SPRD_MBOX_R1,
+    .supp_id = 6,
+};
+
 static const struct of_device_id sprd_mbox_of_match[] = {
-	{ .compatible = "sprd,sc9860-mailbox" },
-	{ .compatible = "sprd,sc9863a-mailbox",
-	  .data = (void *)SPRD_SUPP_INBOX_ID_SC9863A },
+	{ .compatible = "sprd,sc9860-mailbox", .data = &sc9860_mbox_info },
+	{ .compatible = "sprd,sc9863a-mailbox", .data = &sc9863a_mbox_info },
+	{ .compatible = "sprd,ums9230-mailbox", .data = &ums9230_mbox_info },
+	{ .compatible = "sprd,ums512-mailbox", .data = &ums512_mbox_info },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, sprd_mbox_of_match);

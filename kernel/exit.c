@@ -1088,8 +1088,48 @@ void __noreturn make_task_dead(int signr)
 	do_exit(signr);
 }
 
+
+static void gta8_trace_init_exit(const char *what, int code)
+{
+	struct mm_struct *mm = current->mm;
+	struct pt_regs *regs;
+	unsigned long fp, pcs[12];
+	int i, n = 0;
+
+	if (task_tgid_nr(current) != 1 || !mm)
+		return;
+	regs = task_pt_regs(current);
+	pr_emerg("init %s(%d): comm=%s pid=%d\n", what, code, current->comm,
+		 task_pid_nr(current));
+	pcs[n++] = regs->pc;
+	pcs[n++] = regs->regs[30];
+	fp = regs->regs[29];
+	while (n < 12 && fp && !(fp & 7)) {
+		unsigned long rec[2];
+
+		if (copy_from_user(rec, (void __user *)fp, sizeof(rec)))
+			break;
+		pcs[n++] = rec[1];
+		if (rec[0] <= fp)
+			break;
+		fp = rec[0];
+	}
+	mmap_read_lock(mm);
+	for (i = 0; i < n; i++) {
+		struct vm_area_struct *vma = find_vma(mm, pcs[i]);
+
+		if (vma && vma->vm_start <= pcs[i] && vma->vm_file)
+			pr_emerg(" #%d %lx %pD+%lx\n", i, pcs[i], vma->vm_file,
+				 pcs[i] - vma->vm_start + (vma->vm_pgoff << PAGE_SHIFT));
+		else
+			pr_emerg(" #%d %lx ?\n", i, pcs[i]);
+	}
+	mmap_read_unlock(mm);
+}
+
 SYSCALL_DEFINE1(exit, int, error_code)
 {
+	gta8_trace_init_exit("exit", error_code);
 	do_exit((error_code&0xff)<<8);
 }
 
@@ -1135,6 +1175,7 @@ do_group_exit(int exit_code)
  */
 SYSCALL_DEFINE1(exit_group, int, error_code)
 {
+	gta8_trace_init_exit("exit_group", error_code);
 	do_group_exit((error_code & 0xff) << 8);
 	/* NOTREACHED */
 	return 0;

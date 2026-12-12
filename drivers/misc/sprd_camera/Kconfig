@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menuconfig SPRD_CAMERA
+	bool "Unisoc camera subsystem (vendor interface)"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  Vendor camera stack for Unisoc SoCs exposing the /dev/sprd_sensor
+	  and /dev/sprd_image interfaces used by the vendor camera HAL.
+
+if SPRD_CAMERA
+
+config SPRD_CAM_PW_DOMAIN_R7P0
+	bool "Camera power domain helper (sharkl5pro)"
+	help
+	  Camera system power sequencing helper for sharkl5pro (UMS512).
+
+config SPRD_CAMERA_SENSOR
+	bool "Sensor power, I2C and MIPI CSI-2 receiver control"
+	depends on I2C && SPRD_CAM_PW_DOMAIN_R7P0
+	help
+	  /dev/sprd_sensor: sensor supplies, clocks, GPIOs, I2C access and
+	  the CSI-2 receiver (r3p0) configuration.
+
+config SPRD_ION_COMPAT
+	bool "Legacy ION interface on top of dma-buf heaps"
+	depends on DMABUF_HEAPS_SYSTEM
+	help
+	  /dev/ion with the 4.14 ABI and the sprd_ion_*() kernel helpers,
+	  backed by the system and default CMA dma-buf heaps. Needed by the
+	  vendor multimedia userspace and by the camera drivers.
+
+config SPRD_CAMERA_IOMMU
+	bool "Camera block IOMMUs (VAU) with the vendor interface"
+	depends on SPRD_CAM_PW_DOMAIN_R7P0 && SPRD_ION_COMPAT
+	select GENERIC_ALLOCATOR
+	help
+	  IOMMUs embedded in the DCAM, ISP, CPP and FD blocks, driven through
+	  the sprd_iommu_*() interface of the vendor camera drivers.
+
+config SPRD_CAMERA_ISP
+	bool "DCAM/ISP capture pipeline (isp2.6, sharkl5pro)"
+	depends on SPRD_CAMERA_SENSOR && SPRD_ION_COMPAT && SPRD_CAMERA_IOMMU
+	help
+	  /dev/sprd_image: DCAM and ISP pipeline of sharkl5pro (UMS512) with
+	  the interface expected by the vendor camera HAL.
+
+config SPRD_JPG
+	bool "JPEG codec (sharkl5pro)"
+	depends on SPRD_CAM_PW_DOMAIN_R7P0 && SPRD_CAMERA_IOMMU
+	help
+	  /dev/sprd_jpg: hardware JPEG codec of sharkl5pro (UMS512) with the
+	  interface expected by the vendor camera HAL, which drives the
+	  registers of the block from user space.
+
+config SPRD_CPP
+	bool "CPP scaler and rotation (sharkl5pro)"
+	depends on SPRD_CAM_PW_DOMAIN_R7P0 && SPRD_CAMERA_IOMMU
+	select MFD_SYSCON
+	help
+	  /dev/sprd_cpp: hardware scaler and rotation block (lite_r6p0) of
+	  sharkl5pro (UMS512) with the interface expected by the vendor
+	  camera HAL (libcppdrv.so).
+
+config SPRD_VSP
+	bool "Video codec VSP (sharkl5pro)"
+	depends on SPRD_CAMERA_IOMMU
+	select MFD_SYSCON
+	help
+	  /dev/sprd_vsp: hardware video codec of sharkl5pro (UMS512) with the
+	  interface expected by the vendor OMX components, which drive the
+	  registers of the block from user space. The codec has its own power
+	  domain and IOMMU, apart from the camera blocks.
+
+endif

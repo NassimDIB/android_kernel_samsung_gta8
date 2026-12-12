@@ -16,6 +16,7 @@
 #include <linux/pm.h>
 #include <linux/printk.h>
 #include <linux/psci.h>
+#include <linux/rcupdate.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/suspend.h>
@@ -61,6 +62,47 @@ bool psci_tos_resident_on(int cpu)
 		return resident;
 
 	return cpu == resident_cpu;
+}
+
+/*
+ * A trusted OS which is not tied to one CPU can still depend, from one moment
+ * to the next, on the CPU it last ran on: a secure timer armed there is lost
+ * when the CPU is powered down. Its driver registers a callback here, which
+ * the idle and hotplug paths consult right before they give up a CPU.
+ */
+DEFINE_STATIC_KEY_FALSE(psci_tos_veto_key);
+static bool (*psci_tos_allows)(unsigned int cpu) __read_mostly;
+
+bool __psci_tos_allows_power_down(unsigned int cpu)
+{
+	bool (*allows)(unsigned int cpu) = READ_ONCE(psci_tos_allows);
+
+	return !allows || allows(cpu);
+}
+
+/**
+ * psci_tos_veto_register() - let a trusted OS driver veto CPU power down
+ * @allows: called on the CPU about to lose power, with interrupts disabled,
+ *          from the idle path and from the CPU hotplug stop machine; returns
+ *          false to keep the CPU powered
+ *
+ * Return: 0, or -EBUSY if a callback is already registered.
+ */
+int psci_tos_veto_register(bool (*allows)(unsigned int cpu))
+{
+	if (cmpxchg(&psci_tos_allows, NULL, allows))
+		return -EBUSY;
+
+	static_branch_enable(&psci_tos_veto_key);
+
+	return 0;
+}
+
+void psci_tos_veto_unregister(void)
+{
+	static_branch_disable(&psci_tos_veto_key);
+	WRITE_ONCE(psci_tos_allows, NULL);
+	synchronize_rcu();
 }
 
 typedef unsigned long (psci_fn)(unsigned long, unsigned long,

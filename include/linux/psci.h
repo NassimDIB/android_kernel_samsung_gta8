@@ -8,7 +8,9 @@
 #define __LINUX_PSCI_H
 
 #include <linux/arm-smccc.h>
+#include <linux/errno.h>
 #include <linux/init.h>
+#include <linux/jump_label.h>
 #include <linux/types.h>
 
 #define PSCI_POWER_STATE_TYPE_STANDBY		0
@@ -45,8 +47,37 @@ struct psci_0_1_function_ids get_psci_0_1_function_ids(void);
 
 #if defined(CONFIG_ARM_PSCI_FW)
 int __init psci_dt_init(void);
+
+DECLARE_STATIC_KEY_FALSE(psci_tos_veto_key);
+bool __psci_tos_allows_power_down(unsigned int cpu);
+int psci_tos_veto_register(bool (*allows)(unsigned int cpu));
+void psci_tos_veto_unregister(void);
+
+/**
+ * psci_tos_allows_power_down() - ask the trusted OS before a CPU loses power
+ * @cpu: logical CPU about to be suspended or turned off, the calling one
+ *
+ * A trusted OS driver that registered with psci_tos_veto_register() is asked
+ * whether the secure side can do without @cpu, e.g. because it has no timer
+ * armed on it. Without such a driver this is a patched-out branch.
+ *
+ * Return: false if the CPU has to stay powered for now.
+ */
+static __always_inline bool psci_tos_allows_power_down(unsigned int cpu)
+{
+	if (static_branch_unlikely(&psci_tos_veto_key))
+		return __psci_tos_allows_power_down(cpu);
+
+	return true;
+}
 #else
 static inline int psci_dt_init(void) { return 0; }
+static inline bool psci_tos_allows_power_down(unsigned int cpu) { return true; }
+static inline int psci_tos_veto_register(bool (*allows)(unsigned int cpu))
+{
+	return -ENODEV;
+}
+static inline void psci_tos_veto_unregister(void) { }
 #endif
 
 #if defined(CONFIG_ARM_PSCI_FW) && defined(CONFIG_ACPI)

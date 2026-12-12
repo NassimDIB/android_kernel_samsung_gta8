@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Trusty
+#
+
+menu "Trusty"
+
+config TRUSTY
+	bool "Trusty"
+	depends on ARM64 && OF && HAVE_ARM_SMCCC
+	default n
+	help
+	  Core driver for the Trusty secure OS (smc transport, interrupt
+	  forwarding, boot time sync). The whole stack can be turned off at
+	  boot with trusty.disable=1, or limited with trusty.stage=<1..4>.
+
+config TRUSTY_LOG
+	bool "Trusty log support"
+	depends on TRUSTY
+	default y
+
+config TRUSTY_VIRTIO
+	bool "Trusty virtio support"
+	depends on TRUSTY
+	select VIRTIO
+	default y
+
+config TRUSTY_VIRTIO_IPC
+	bool "Trusty Virtio IPC driver"
+	depends on TRUSTY_VIRTIO
+	default y
+	help
+	  This module adds support for communications with Trusty Services
+
+	  Say N if unsure.
+
+config SPRD_TSHM
+	bool "Spreadtrum TSHM driver"
+	depends on TRUSTY
+	select DMA_SHARED_BUFFER
+	select GENERIC_ALLOCATOR
+	default n
+	help
+	  This provides a simple method to allocate physical share memory
+	  in user space.
+	  Say N here if you are unsure about need this.
+	  Otherwise say Y to select.
+endmenu

@@ -526,6 +526,45 @@ static bool disk_unlock_native_capacity(struct gendisk *disk)
 	return true;
 }
 
+/*
+ * Bring-up safety net: partitions of the named disk whose GPT name is listed
+ * in gta8_hide_parts=<disk>:<name>[,<name>...] are not registered at all, so
+ * a test userspace cannot reach them.
+ */
+static char gta8_hide_parts[256];
+
+static int __init gta8_hide_parts_setup(char *str)
+{
+	strscpy(gta8_hide_parts, str, sizeof(gta8_hide_parts));
+	return 1;
+}
+__setup("gta8_hide_parts=", gta8_hide_parts_setup);
+
+static bool gta8_part_hidden(struct gendisk *disk,
+			     struct parsed_partitions *state, int p)
+{
+	const char *name = state->parts[p].info.volname;
+	const char *s = strchr(gta8_hide_parts, ':');
+	size_t n = strlen(name);
+	size_t d = strlen(disk->disk_name);
+
+	/* gta8_hide_parts=<disk>:<name>[,<name>...] */
+	if (!s || !state->parts[p].has_info || !n ||
+	    s - gta8_hide_parts != d ||
+	    strncmp(gta8_hide_parts, disk->disk_name, d))
+		return false;
+	s++;
+
+	while (*s) {
+		const char *e = strchrnul(s, ',');
+
+		if (e - s == n && !strncmp(s, name, n))
+			return true;
+		s = *e ? e + 1 : e;
+	}
+	return false;
+}
+
 static bool blk_add_partition(struct gendisk *disk,
 		struct parsed_partitions *state, int p)
 {
@@ -559,6 +598,12 @@ static bool blk_add_partition(struct gendisk *disk,
 		 * disk to avoid creating invalid block devices.
 		 */
 		size = get_capacity(disk) - from;
+	}
+
+	if (gta8_part_hidden(disk, state, p)) {
+		pr_info("%s: p%d (%s) hidden\n", disk->disk_name, p,
+			state->parts[p].info.volname);
+		return true;
 	}
 
 	part = add_partition(disk, p, from, size, state->parts[p].flags,

@@ -244,6 +244,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_RT9123
 	imply SND_SOC_RTQ9124
 	imply SND_SOC_RTQ9128
+	imply SND_SOC_SC2730
 	imply SND_SOC_SDW_MOCKUP
 	imply SND_SOC_SGTL5000
 	imply SND_SOC_SI476X
@@ -297,6 +298,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_UDA1334
 	imply SND_SOC_UDA1342
 	imply SND_SOC_UDA1380
+	imply SND_SOC_UMS9230_DIGITAL
 	imply SND_SOC_WCD9335
 	imply SND_SOC_WCD934X
 	imply SND_SOC_WCD937X_SDW
@@ -671,6 +673,8 @@ config SND_SOC_AW8738
 	  The driver supports simple audio amplifiers similar to
 	  SND_SOC_SIMPLE_AMPLIFIER, but additionally allows setting the
 	  operation mode using the Awinic-specific one-wire pulse control.
+
+source "sound/soc/codecs/aw882xx/Kconfig"
 
 config SND_SOC_AW88395_LIB
 	select CRC8
@@ -1951,6 +1955,13 @@ config SND_SOC_RTQ9128
 	  To compile this driver as a module, choose M here: the module
 	  will be called snd-soc-rtq9128.
 
+config SND_SOC_SC2730
+	tristate "Spreadtrum SC2730 PMIC codec"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	help
+	  This driver provides support for the integrated audio codec in
+	  the SC2730 PMIC.
+
 config SND_SOC_SDW_MOCKUP
 	tristate "SoundWire mockup codec"
 	depends on EXPERT
@@ -2318,6 +2329,11 @@ config SND_SOC_UDA1380
 	tristate
 	depends on I2C
 	depends on GPIOLIB_LEGACY
+
+config SND_SOC_UMS9230_DIGITAL
+	tristate "UMS9230 Digital Codec"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on REGMAP_MMIO
 
 config SND_SOC_WCD_CLASSH
 	tristate

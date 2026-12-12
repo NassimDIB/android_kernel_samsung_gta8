@@ -68,6 +68,7 @@
 #define SPRD_DMA_GLB_TRANS_DONE_TRG	BIT(18)
 #define SPRD_DMA_GLB_BLOCK_DONE_TRG	BIT(17)
 #define SPRD_DMA_GLB_FRAG_DONE_TRG	BIT(16)
+#define SPRD_DMA_GLB_TRG_MASK		GENMASK(19, 16)
 #define SPRD_DMA_GLB_TRG_OFFSET		16
 #define SPRD_DMA_GLB_DEST_CHN_MASK	GENMASK(13, 8)
 #define SPRD_DMA_GLB_DEST_CHN_OFFSET	8
@@ -444,7 +445,11 @@ static int sprd_dma_set_2stage_config(struct sprd_dma_chn *schan)
 		if (schan->int_type != SPRD_DMA_NO_INT)
 			val |= SPRD_DMA_GLB_SRC_INT;
 
-		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP1, val, val);
+		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP1,
+				    SPRD_DMA_GLB_2STAGE_EN |
+				    SPRD_DMA_GLB_SRC_INT |
+				    SPRD_DMA_GLB_TRG_MASK |
+				    SPRD_DMA_GLB_SRC_CHN_MASK, val);
 		break;
 
 	case SPRD_DMA_SRC_CHN1:
@@ -454,7 +459,11 @@ static int sprd_dma_set_2stage_config(struct sprd_dma_chn *schan)
 		if (schan->int_type != SPRD_DMA_NO_INT)
 			val |= SPRD_DMA_GLB_SRC_INT;
 
-		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP2, val, val);
+		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP2,
+				    SPRD_DMA_GLB_2STAGE_EN |
+				    SPRD_DMA_GLB_SRC_INT |
+				    SPRD_DMA_GLB_TRG_MASK |
+				    SPRD_DMA_GLB_SRC_CHN_MASK, val);
 		break;
 
 	case SPRD_DMA_DST_CHN0:
@@ -464,7 +473,10 @@ static int sprd_dma_set_2stage_config(struct sprd_dma_chn *schan)
 		if (schan->int_type != SPRD_DMA_NO_INT)
 			val |= SPRD_DMA_GLB_DEST_INT;
 
-		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP1, val, val);
+		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP1,
+				    SPRD_DMA_GLB_2STAGE_EN |
+				    SPRD_DMA_GLB_DEST_INT |
+				    SPRD_DMA_GLB_DEST_CHN_MASK, val);
 		break;
 
 	case SPRD_DMA_DST_CHN1:
@@ -474,7 +486,10 @@ static int sprd_dma_set_2stage_config(struct sprd_dma_chn *schan)
 		if (schan->int_type != SPRD_DMA_NO_INT)
 			val |= SPRD_DMA_GLB_DEST_INT;
 
-		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP2, val, val);
+		sprd_dma_glb_update(sdev, SPRD_DMA_GLB_2STAGE_GRP2,
+				    SPRD_DMA_GLB_2STAGE_EN |
+				    SPRD_DMA_GLB_DEST_INT |
+				    SPRD_DMA_GLB_DEST_CHN_MASK, val);
 		break;
 
 	default:
@@ -1008,14 +1023,6 @@ sprd_dma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
 			start_dst = dst;
 		}
 
-		/*
-		 * The link-list mode needs at least 2 link-list
-		 * configurations. If there is only one sg, it doesn't
-		 * need to fill the link-list configuration.
-		 */
-		if (sglen < 2)
-			break;
-
 		ret = sprd_dma_fill_linklist_desc(chan, sglen, i, src, dst, len,
 						  dir, flags, slave_cfg);
 		if (ret) {
@@ -1290,7 +1297,21 @@ static int __maybe_unused sprd_dma_runtime_resume(struct device *dev)
 	return ret;
 }
 
+/*
+ * The AGCP controller lives in the audcp power domain, which is dropped
+ * over a system suspend, so its clock gates come back cleared. Without
+ * system sleep ops the device stays runtime-active across the suspend, the
+ * clock framework still believes the gates are enabled, and clk_enable() on
+ * the next transfer is a no-op refcount bump that never rewrites the
+ * register - the controller then sits there with no clock, moving no data
+ * and raising no interrupts, for the rest of the boot.
+ *
+ * Forcing a runtime PM cycle around the suspend takes the enable counts
+ * down to zero and back up, so resume really does reprogram the gates.
+ */
 static const struct dev_pm_ops sprd_dma_pm_ops = {
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(sprd_dma_runtime_suspend,
 			   sprd_dma_runtime_resume,
 			   NULL)

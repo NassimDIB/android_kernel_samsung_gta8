@@ -14,6 +14,11 @@
 #include <linux/spi/spi.h>
 #include <uapi/linux/usb/charger.h>
 
+enum sprd_pmic_type {
+	PMIC_TYPE_SC2730,
+	PMIC_TYPE_SC2731,
+};
+
 #define SPRD_PMIC_INT_MASK_STATUS	0x0
 #define SPRD_PMIC_INT_RAW_STATUS	0x4
 #define SPRD_PMIC_INT_EN		0x8
@@ -34,6 +39,16 @@
 #define SPRD_PMIC_CDP_TYPE		BIT(5)
 #define SPRD_PMIC_CHG_TYPE_MASK		GENMASK(7, 5)
 
+/* SC2730 fuel gauge: register block and enable bits, see fgu_ro */
+#define SPRD_SC2730_FGU_START		0xc00
+#define SPRD_SC2730_FGU_END		0xdff
+#define SPRD_SC2730_MODULE_EN0		0x1808
+#define SPRD_SC2730_FGU_EN		BIT(7)
+#define SPRD_SC2730_CLK_EN0		0x1810
+#define SPRD_SC2730_FGU_RTC_EN		BIT(6)
+
+#define SPRD_PMIC_FGU_RO_MAX_TRACES	8
+
 struct sprd_pmic {
 	struct regmap *regmap;
 	struct device *dev;
@@ -48,6 +63,61 @@ struct sprd_pmic_data {
 	u32 irq_base;
 	u32 num_irqs;
 	u32 charger_det;
+	/* fuel gauge write lock, unused when fgu_end is 0 */
+	u32 fgu_start;
+	u32 fgu_end;
+	u32 fgu_module_en;
+	u32 fgu_module_en_bit;
+	u32 fgu_clk_en;
+	u32 fgu_clk_en_bit;
+};
+
+/*
+ * The fuel gauge of this tablet keeps its state across reboots and belongs
+ * to the vendor kernel. With fgu_ro set, no driver can change it through this
+ * regmap: a write to the gauge block is refused and logged, and a write to
+ * the two global registers holding the gauge enable bits goes through with
+ * those bits left as they are.
+ */
+static bool fgu_ro = true;
+module_param(fgu_ro, bool, 0444);
+MODULE_PARM_DESC(fgu_ro, "Refuse every write to the fuel gauge (default 1)");
+
+static unsigned int fgu_ro_blocked;
+module_param(fgu_ro_blocked, uint, 0444);
+MODULE_PARM_DESC(fgu_ro_blocked, "Writes to the fuel gauge block refused so far");
+
+static unsigned int fgu_ro_fixed;
+module_param(fgu_ro_fixed, uint, 0444);
+MODULE_PARM_DESC(fgu_ro_fixed, "Writes whose fuel gauge enable bit was put back so far");
+
+static const struct mfd_cell sc2730_devices[] = {
+	MFD_CELL_OF("sc2730-adc", NULL, NULL, 0, 0, "sprd,sc2730-adc"),
+	MFD_CELL_OF("sc2730-audio-codec", NULL, NULL, 0, 0, "sprd,sc2730-audio-codec"),
+	MFD_CELL_OF("sc2730-bltc", NULL, NULL, 0, 0, "sprd,sc2730-bltc"),
+	MFD_CELL_OF("sc2730-efuse", NULL, NULL, 0, 0, "sprd,sc2730-efuse"),
+	MFD_CELL_OF("sc2730-eic", NULL, NULL, 0, 0, "sprd,sc2730-eic"),
+	MFD_CELL_OF("sc2730-fgu", NULL, NULL, 0, 0, "sprd,sc2730-fgu"),
+	MFD_CELL_OF("gta8-fgu-ro", NULL, NULL, 0, 0, "gta8,sc2730-fgu-ro"),
+	MFD_CELL_OF("sc2730-pd", NULL, NULL, 0, 0, "sprd,sc2730-pd"),
+	MFD_CELL_NAME("sc2730-poweroff"),
+	MFD_CELL_NAME("sc2730-regulator"),
+	MFD_CELL_OF("sc2730-rtc", NULL, NULL, 0, 0, "sprd,sc2730-rtc"),
+	MFD_CELL_OF("sc2730-vibrator", NULL, NULL, 0, 0, "sprd,sc2730-vibrator"),
+	MFD_CELL_OF("sc2730-wdt", NULL, NULL, 0, 0, "sprd,sc2730-wdt"),
+};
+
+static const struct mfd_cell sc2731_devices[] = {
+	MFD_CELL_OF("sc2731-adc", NULL, NULL, 0, 0, "sprd,sc2731-adc"),
+	MFD_CELL_OF("sc2731-bltc", NULL, NULL, 0, 0, "sprd,sc2731-bltc"),
+	MFD_CELL_OF("sc2731-charger", NULL, NULL, 0, 0, "sprd,sc2731-charger"),
+	MFD_CELL_OF("sc2731-efuse", NULL, NULL, 0, 0, "sprd,sc2731-efuse"),
+	MFD_CELL_OF("sc2731-eic", NULL, NULL, 0, 0, "sprd,sc2731-eic"),
+	MFD_CELL_OF("sc2731-fgu", NULL, NULL, 0, 0, "sprd,sc2731-fgu"),
+	MFD_CELL_NAME("sc2731-poweroff"),
+	MFD_CELL_NAME("sc2731-regulator"),
+	MFD_CELL_OF("sc2731-rtc", NULL, NULL, 0, 0, "sprd,sc2731-rtc"),
+	MFD_CELL_OF("sc2731-vibrator", NULL, NULL, 0, 0, "sprd,sc2731-vibrator"),
 };
 
 /*
@@ -59,6 +129,12 @@ static const struct sprd_pmic_data sc2730_data = {
 	.irq_base = SPRD_SC2730_IRQ_BASE,
 	.num_irqs = SPRD_SC2730_IRQ_NUMS,
 	.charger_det = SPRD_SC2730_CHG_DET,
+	.fgu_start = SPRD_SC2730_FGU_START,
+	.fgu_end = SPRD_SC2730_FGU_END,
+	.fgu_module_en = SPRD_SC2730_MODULE_EN0,
+	.fgu_module_en_bit = SPRD_SC2730_FGU_EN,
+	.fgu_clk_en = SPRD_SC2730_CLK_EN0,
+	.fgu_clk_en_bit = SPRD_SC2730_FGU_RTC_EN,
 };
 
 static const struct sprd_pmic_data sc2731_data = {
@@ -104,14 +180,6 @@ enum usb_charger_type sprd_pmic_detect_charger_type(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(sprd_pmic_detect_charger_type);
 
-static int sprd_pmic_spi_write(void *context, const void *data, size_t count)
-{
-	struct device *dev = context;
-	struct spi_device *spi = to_spi_device(dev);
-
-	return spi_write(spi, data, count);
-}
-
 static int sprd_pmic_spi_read(void *context,
 			      const void *reg, size_t reg_size,
 			      void *val, size_t val_size)
@@ -135,6 +203,92 @@ static int sprd_pmic_spi_read(void *context,
 	return 0;
 }
 
+/*
+ * Check one register write, @buf[0] being the register and @buf[1] the
+ * value. Returns a negative error if the write is refused, 1 if nothing is
+ * left to write and 0 if @buf is to be written, possibly changed. Runs with
+ * the regmap lock held, which also serialises the counters.
+ */
+static int sprd_pmic_fgu_guard(struct spi_device *spi,
+			       const struct sprd_pmic_data *pdata, u32 *buf)
+{
+	u32 reg = buf[0], val = buf[1], cur, bit;
+	int ret;
+
+	if (reg >= pdata->fgu_start && reg <= pdata->fgu_end) {
+		fgu_ro_blocked++;
+		dev_warn(&spi->dev,
+			 "fgu-ro: refused write reg=0x%04x val=0x%04x by %s/%d (%u refused)\n",
+			 reg, val, current->comm, task_pid_nr(current),
+			 fgu_ro_blocked);
+		if (fgu_ro_blocked <= SPRD_PMIC_FGU_RO_MAX_TRACES)
+			dump_stack();
+		return -EPERM;
+	}
+
+	if (reg == pdata->fgu_module_en)
+		bit = pdata->fgu_module_en_bit;
+	else if (reg == pdata->fgu_clk_en)
+		bit = pdata->fgu_clk_en_bit;
+	else
+		return 0;
+
+	ret = sprd_pmic_spi_read(&spi->dev, &reg, sizeof(reg), &cur,
+				 sizeof(cur));
+	if (ret) {
+		dev_warn(&spi->dev,
+			 "fgu-ro: refused write reg=0x%04x val=0x%04x, current value unreadable: %d\n",
+			 reg, val, ret);
+		return ret;
+	}
+
+	if (!((val ^ cur) & bit))
+		return 0;
+
+	fgu_ro_fixed++;
+	buf[1] = (val & ~bit) | (cur & bit);
+	dev_warn(&spi->dev,
+		 "fgu-ro: write reg=0x%04x val=0x%04x by %s/%d would change fuel gauge bit 0x%x, writing 0x%04x (%u fixed)\n",
+		 reg, val, current->comm, task_pid_nr(current), bit, buf[1],
+		 fgu_ro_fixed);
+	if (fgu_ro_fixed <= SPRD_PMIC_FGU_RO_MAX_TRACES)
+		dump_stack();
+
+	return buf[1] == cur;
+}
+
+static int sprd_pmic_spi_write(void *context, const void *data, size_t count)
+{
+	struct device *dev = context;
+	struct spi_device *spi = to_spi_device(dev);
+	struct sprd_pmic *ddata = spi_get_drvdata(spi);
+	u32 buf[2];
+	int ret;
+
+	if (!fgu_ro || !ddata->pdata->fgu_end)
+		return spi_write(spi, data, count);
+
+	/* A write is one register and one value, anything else cannot be checked */
+	if (count != sizeof(buf)) {
+		dev_warn(&spi->dev, "fgu-ro: refused write of %zu bytes\n",
+			 count);
+		return -EINVAL;
+	}
+
+	memcpy(buf, data, sizeof(buf));
+	ret = sprd_pmic_fgu_guard(spi, ddata->pdata, buf);
+	if (ret < 0)
+		return ret;
+	if (ret > 0)
+		return 0;
+
+	if (buf[1] == ((const u32 *)data)[1])
+		return spi_write(spi, data, count);
+
+	/* The ADI controller copies the two words out before returning */
+	return spi_write(spi, buf, sizeof(buf));
+}
+
 static const struct regmap_bus sprd_pmic_regmap = {
 	.write = sprd_pmic_spi_write,
 	.read = sprd_pmic_spi_read,
@@ -152,18 +306,36 @@ static const struct regmap_config sprd_pmic_config = {
 static int sprd_pmic_probe(struct spi_device *spi)
 {
 	struct sprd_pmic *ddata;
+	enum sprd_pmic_type pmic_type;
 	const struct sprd_pmic_data *pdata;
-	int ret, i;
+	const struct mfd_cell *cells;
+	int ret, i, num_cells;
 
-	pdata = of_device_get_match_data(&spi->dev);
-	if (!pdata) {
-		dev_err(&spi->dev, "No matching driver data found\n");
+	pmic_type = (enum sprd_pmic_type)of_device_get_match_data(&spi->dev);
+
+	switch (pmic_type) {
+	case PMIC_TYPE_SC2730:
+		pdata = &sc2730_data;
+		cells = sc2730_devices;
+		num_cells = ARRAY_SIZE(sc2730_devices);
+		break;
+	case PMIC_TYPE_SC2731:
+		pdata = &sc2731_data;
+		cells = sc2731_devices;
+		num_cells = ARRAY_SIZE(sc2731_devices);
+		break;
+	default:
+		dev_err(&spi->dev, "Invalid device ID\n");
 		return -EINVAL;
 	}
 
 	ddata = devm_kzalloc(&spi->dev, sizeof(*ddata), GFP_KERNEL);
 	if (!ddata)
 		return -ENOMEM;
+
+	/* The regmap write callback looks at pdata */
+	ddata->pdata = pdata;
+	spi_set_drvdata(spi, ddata);
 
 	ddata->regmap = devm_regmap_init(&spi->dev, &sprd_pmic_regmap,
 					 &spi->dev, &sprd_pmic_config);
@@ -173,10 +345,15 @@ static int sprd_pmic_probe(struct spi_device *spi)
 		return ret;
 	}
 
-	spi_set_drvdata(spi, ddata);
+	if (fgu_ro && pdata->fgu_end)
+		dev_info(&spi->dev,
+			 "fgu-ro: writes to 0x%03x-0x%03x refused, bit 0x%x of 0x%04x and bit 0x%x of 0x%04x kept\n",
+			 pdata->fgu_start, pdata->fgu_end,
+			 pdata->fgu_module_en_bit, pdata->fgu_module_en,
+			 pdata->fgu_clk_en_bit, pdata->fgu_clk_en);
+
 	ddata->dev = &spi->dev;
 	ddata->irq = spi->irq;
-	ddata->pdata = pdata;
 
 	ddata->irq_chip.name = dev_name(&spi->dev);
 	ddata->irq_chip.status_base =
@@ -204,7 +381,9 @@ static int sprd_pmic_probe(struct spi_device *spi)
 		return ret;
 	}
 
-	ret = devm_of_platform_populate(&spi->dev);
+	ret = devm_mfd_add_devices(&spi->dev, PLATFORM_DEVID_AUTO,
+				   cells, num_cells, NULL, 0,
+				   regmap_irq_get_domain(ddata->irq_data));
 	if (ret) {
 		dev_err(&spi->dev, "Failed to populate sub-devices %d\n", ret);
 		return ret;
@@ -241,15 +420,15 @@ static DEFINE_SIMPLE_DEV_PM_OPS(sprd_pmic_pm_ops,
 				sprd_pmic_suspend, sprd_pmic_resume);
 
 static const struct of_device_id sprd_pmic_match[] = {
-	{ .compatible = "sprd,sc2730", .data = &sc2730_data },
-	{ .compatible = "sprd,sc2731", .data = &sc2731_data },
+	{ .compatible = "sprd,sc2730", .data = (void *)PMIC_TYPE_SC2730 },
+	{ .compatible = "sprd,sc2731", .data = (void *)PMIC_TYPE_SC2731 },
 	{},
 };
 MODULE_DEVICE_TABLE(of, sprd_pmic_match);
 
 static const struct spi_device_id sprd_pmic_spi_ids[] = {
-	{ .name = "sc2730", .driver_data = (unsigned long)&sc2730_data },
-	{ .name = "sc2731", .driver_data = (unsigned long)&sc2731_data },
+	{ .name = "sc2730", .driver_data = PMIC_TYPE_SC2730 },
+	{ .name = "sc2731", .driver_data = PMIC_TYPE_SC2731 },
 	{},
 };
 MODULE_DEVICE_TABLE(spi, sprd_pmic_spi_ids);

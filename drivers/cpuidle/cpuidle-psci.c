@@ -62,6 +62,28 @@ static inline void psci_clear_domain_state(void)
 	__this_cpu_write(psci_domain_state.state, 0);
 }
 
+/*
+ * The trusted OS needs this CPU powered, typically for a secure timer armed
+ * on it. Wait for the next interrupt the way state 0 does instead of failing
+ * the request, which would send the CPU straight back through the idle loop
+ * for as long as the trusted OS says no. The states of this driver handle RCU
+ * themselves, so the same is done here before the CPU is stopped.
+ */
+static __cpuidle int psci_enter_wfi_instead(struct cpuidle_driver *drv, int idx)
+{
+	bool rcu_idle = drv->states[idx].flags & CPUIDLE_FLAG_RCU_IDLE;
+
+	if (rcu_idle)
+		ct_cpuidle_enter();
+
+	cpu_do_idle();
+
+	if (rcu_idle)
+		ct_cpuidle_exit();
+
+	return 0;
+}
+
 static __cpuidle int __psci_enter_domain_idle_state(struct cpuidle_device *dev,
 						    struct cpuidle_driver *drv, int idx,
 						    bool s2idle)
@@ -72,6 +94,10 @@ static __cpuidle int __psci_enter_domain_idle_state(struct cpuidle_device *dev,
 	struct psci_cpuidle_domain_state *ds;
 	u32 state = states[idx];
 	int ret;
+
+	/* Before the domain is told that this CPU is going away. */
+	if (!psci_tos_allows_power_down(dev->cpu))
+		return psci_enter_wfi_instead(drv, idx);
 
 	ret = cpu_pm_enter();
 	if (ret)
@@ -220,6 +246,9 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 					   struct cpuidle_driver *drv, int idx)
 {
 	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
+
+	if (idx && !psci_tos_allows_power_down(dev->cpu))
+		return psci_enter_wfi_instead(drv, idx);
 
 	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
 }

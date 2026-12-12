@@ -1422,3 +1422,33 @@ static int __init reboot_ksysfs_init(void)
 late_initcall(reboot_ksysfs_init);
 
 #endif
+
+/*
+ * Bring-up safety net: gta8.kmax=<seconds> restarts the machine after the
+ * given delay whatever state userspace is in.
+ */
+static unsigned int gta8_kmax;
+
+static void gta8_kmax_fn(struct work_struct *work)
+{
+	pr_emerg("gta8: kmax delay of %u s reached, restarting\n", gta8_kmax);
+	ksys_sync_helper();
+	emergency_restart();
+}
+static DECLARE_DELAYED_WORK(gta8_kmax_work, gta8_kmax_fn);
+
+static int __init gta8_kmax_setup(char *str)
+{
+	if (kstrtouint(str, 0, &gta8_kmax))
+		gta8_kmax = 0;
+	return 1;
+}
+__setup("gta8.kmax=", gta8_kmax_setup);
+
+static int __init gta8_kmax_init(void)
+{
+	if (gta8_kmax)
+		schedule_delayed_work(&gta8_kmax_work, gta8_kmax * HZ);
+	return 0;
+}
+late_initcall(gta8_kmax_init);

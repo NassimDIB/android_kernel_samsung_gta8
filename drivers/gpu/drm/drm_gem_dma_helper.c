@@ -10,6 +10,8 @@
  */
 
 #include <linux/dma-buf.h>
+#include <linux/dma-direct.h>
+#include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <linux/export.h>
 #include <linux/mm.h>
@@ -45,12 +47,37 @@
  * drm_gem_dma_vmap()). These helpers perform the necessary type conversion.
  */
 
+/*
+ * Cached userspace mappings of a write-combined allocation: write the dirty
+ * lines back and drop the cached ones, before the CPU reads what a device has
+ * written and after the CPU has written what a device is going to read.
+ */
+static int drm_gem_dma_object_cpu_access(struct drm_gem_object *obj,
+					 enum dma_data_direction dir,
+					 bool begin)
+{
+	struct drm_gem_dma_object *dma_obj = to_drm_gem_dma_obj(obj);
+	struct device *dev = drm_dev_dma_dev(obj->dev);
+
+	if (!dma_obj->map_cached || !dma_obj->vaddr)
+		return 0;
+
+	if (begin ? dir == DMA_TO_DEVICE : dir == DMA_FROM_DEVICE)
+		return 0;
+
+	arch_dma_prep_coherent(phys_to_page(dma_to_phys(dev, dma_obj->dma_addr)),
+			       obj->size);
+
+	return 0;
+}
+
 static const struct drm_gem_object_funcs drm_gem_dma_default_funcs = {
 	.free = drm_gem_dma_object_free,
 	.print_info = drm_gem_dma_object_print_info,
 	.get_sg_table = drm_gem_dma_object_get_sg_table,
 	.vmap = drm_gem_dma_object_vmap,
 	.mmap = drm_gem_dma_object_mmap,
+	.cpu_access = drm_gem_dma_object_cpu_access,
 	.vm_ops = &drm_gem_dma_vm_ops,
 };
 
@@ -538,6 +565,15 @@ int drm_gem_dma_mmap(struct drm_gem_dma_object *dma_obj, struct vm_area_struct *
 		ret = dma_mmap_pages(dma_obj->base.dev->dev,
 				     vma, vma->vm_end - vma->vm_start,
 				     virt_to_page(dma_obj->vaddr));
+	} else if (dma_obj->map_cached && dma_obj->vaddr) {
+		struct device *dev = drm_dev_dma_dev(dma_obj->base.dev);
+
+		vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
+		ret = remap_pfn_range(vma, vma->vm_start,
+				      PHYS_PFN(dma_to_phys(dev, dma_obj->dma_addr)) +
+				      vma->vm_pgoff,
+				      vma->vm_end - vma->vm_start,
+				      vma->vm_page_prot);
 	} else {
 		ret = dma_mmap_wc(dma_obj->base.dev->dev, vma, dma_obj->vaddr,
 				  dma_obj->dma_addr,

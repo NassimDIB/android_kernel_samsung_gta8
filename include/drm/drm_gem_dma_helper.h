@@ -17,6 +17,9 @@ struct drm_mode_create_dumb;
  *       DMA addresses.
  * @vaddr: kernel virtual address of the backing memory
  * @map_noncoherent: if true, the GEM object is backed by non-coherent memory
+ * @map_cached: if true, userspace gets a cached mapping of the write-combined
+ *              allocation and has to bracket its accesses with
+ *              DMA_BUF_IOCTL_SYNC
  */
 struct drm_gem_dma_object {
 	struct drm_gem_object base;
@@ -27,6 +30,7 @@ struct drm_gem_dma_object {
 	void *vaddr;
 
 	bool map_noncoherent;
+	bool map_cached;
 };
 
 #define to_drm_gem_dma_obj(gem_obj) \
