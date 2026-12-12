@@ -12,6 +12,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 
@@ -2216,6 +2217,99 @@ static const struct of_device_id sprd_ums512_clk_ids[] = {
 };
 MODULE_DEVICE_TABLE(of, sprd_ums512_clk_ids);
 
+/*
+ * The registers of a controller sitting inside a switchable power domain are
+ * reset when the domain is cut, which genpd does around system suspend even
+ * for a provider that stays runtime active. The clk core keeps believing in
+ * the state it programmed, so save the registers before the domain goes down
+ * and write them back once it is up again. Controllers without a register
+ * gate clock are restored first: mm_gate holds the gate (MM_CKG_EB) that the
+ * mm_clk register file needs to be reachable at all.
+ */
+struct ums512_clk_pd_state {
+	struct notifier_block nb;
+	struct device *dev;
+	struct regmap *regmap;
+	const struct sprd_clk_desc *desc;
+	u32 *vals;
+	bool valid;
+};
+
+static int ums512_clk_genpd_notify(struct notifier_block *nb,
+				   unsigned long action, void *unused)
+{
+	struct ums512_clk_pd_state *st =
+		container_of(nb, struct ums512_clk_pd_state, nb);
+	const struct sprd_clk_desc *desc = st->desc;
+	unsigned long i;
+
+	switch (action) {
+	case GENPD_NOTIFY_PRE_OFF:
+		for (i = 0; i < desc->num_clk_clks; i++) {
+			if (!desc->clk_clks[i])
+				continue;
+			regmap_read(st->regmap, desc->clk_clks[i]->reg,
+				    &st->vals[i]);
+		}
+		st->valid = true;
+		break;
+	case GENPD_NOTIFY_ON:
+		if (!st->valid)
+			break;
+		for (i = 0; i < desc->num_clk_clks; i++) {
+			if (!desc->clk_clks[i])
+				continue;
+			regmap_write(st->regmap, desc->clk_clks[i]->reg,
+				     st->vals[i]);
+		}
+		break;
+	default:
+		break;
+	}
+
+	return NOTIFY_OK;
+}
+
+static void ums512_clk_genpd_unregister(void *data)
+{
+	struct ums512_clk_pd_state *st = data;
+
+	dev_pm_genpd_remove_notifier(st->dev);
+}
+
+static int ums512_clk_track_domain(struct platform_device *pdev,
+				   const struct sprd_clk_desc *desc)
+{
+	struct sprd_clk_drvdata *data = platform_get_drvdata(pdev);
+	struct device *dev = &pdev->dev;
+	struct ums512_clk_pd_state *st;
+	int ret;
+
+	if (!dev->pm_domain)
+		return 0;
+
+	st = devm_kzalloc(dev, sizeof(*st), GFP_KERNEL);
+	if (!st)
+		return -ENOMEM;
+
+	st->vals = devm_kcalloc(dev, desc->num_clk_clks, sizeof(*st->vals),
+				GFP_KERNEL);
+	if (!st->vals)
+		return -ENOMEM;
+
+	st->dev = dev;
+	st->regmap = data->regmap;
+	st->desc = desc;
+	st->nb.notifier_call = ums512_clk_genpd_notify;
+	st->nb.priority = data->gate_clk ? 0 : 1;
+
+	ret = dev_pm_genpd_add_notifier(dev, &st->nb);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, ums512_clk_genpd_unregister, st);
+}
+
 static int ums512_clk_probe(struct platform_device *pdev)
 {
 	const struct sprd_clk_desc *desc;
@@ -2239,6 +2333,10 @@ static int ums512_clk_probe(struct platform_device *pdev)
 	 */
 	pm_runtime_set_active(&pdev->dev);
 	ret = devm_pm_runtime_enable(&pdev->dev);
+	if (ret)
+		return ret;
+
+	ret = ums512_clk_track_domain(pdev, desc);
 	if (ret)
 		return ret;
 
