@@ -293,6 +293,15 @@
 		};
 	};
 
+	/*
+	 * VBUS presence, as in the vendor device tree (extcon-gpio on PMIC EIC 0).
+	 * Lets a plugged cable wake the tablet once power/wakeup is enabled.
+	 */
+	extcon_usb: extcon-gpio {
+		compatible = "linux,extcon-usb-gpio";
+		vbus-gpios = <&pmic_eic 0 GPIO_ACTIVE_HIGH>;
+	};
+
 	usb_otg_vbus: regulator-vbus {
 		compatible = "regulator-fixed";
 		regulator-name = "usb-otg-vbus";
