@@ -765,7 +765,18 @@ MODULE_PARM_DESC(suspend_release,
 		 "Drop the AP access vote on AUDCP across system suspend");
 
 static bool agdsp_released;
-static unsigned int agdsp_release_cnt, agdsp_busy_cnt, agdsp_wake_loops;
+static unsigned int agdsp_release_cnt, agdsp_busy_cnt;
+
+/*
+ * The codec driver keeps one vote for the whole uptime so that its digital
+ * registers stay reachable. That vote is idle while the system sleeps, so
+ * allow the suspend path to treat up to this many votes as "no user".
+ * 0 keeps the previous behaviour (release only when nobody holds a vote).
+ */
+static unsigned int agdsp_suspend_idle_votes;
+module_param_named(suspend_idle_votes, agdsp_suspend_idle_votes, uint, 0644);
+MODULE_PARM_DESC(suspend_idle_votes,
+		 "Votes still considered idle when entering system suspend");
 
 static int agdsp_access_syscore_suspend(void)
 {
@@ -775,7 +786,8 @@ static int agdsp_access_syscore_suspend(void)
 	if (!agdsp_suspend_release || !dsp_ac || !dsp_ac->ready ||
 	    !dsp_ac->state || dsp_ac->auto_agcp_access)
 		return 0;
-	if (AGCP_READL(&dsp_ac->state->ap_enable_cnt) > 0) {
+	if (AGCP_READL(&dsp_ac->state->ap_enable_cnt) >
+	    agdsp_suspend_idle_votes) {
 		agdsp_busy_cnt++;
 		return 0;
 	}
@@ -786,30 +798,50 @@ static int agdsp_access_syscore_suspend(void)
 	return 0;
 }
 
+static bool agdsp_wake_pending;
+static unsigned int agdsp_status4_asleep;
+
 static void agdsp_access_syscore_resume(void)
 {
 	struct agdsp_access *dsp_ac = g_agdsp_access;
-	unsigned int val = 0, cnt = 0;
 
 	if (!agdsp_released)
 		return;
 	agdsp_released = false;
+	regmap_read(dsp_ac->pmu_apb, dsp_ac->audcp_pmu_pwr_status4_reg,
+		    &agdsp_status4_asleep);
 	regmap_update_bits(dsp_ac->agcp_ahb, dsp_ac->ap_access_ena_reg,
 			   dsp_ac->ap_access_ena_mask,
 			   dsp_ac->ap_access_ena_mask);
-	/* wait for the AUDCP system domain: 0 = powered up, 7 = off */
-	do {
-		if (regmap_read(dsp_ac->pmu_apb,
-				dsp_ac->audcp_pmu_pwr_status4_reg, &val))
-			break;
-		if (!(val & dsp_ac->audcp_pmu_sys_slp_state_mask))
-			break;
-		udelay(5);
-	} while (++cnt < 20000);
-	agdsp_wake_loops = cnt;
-	pr_info("gta8: access vote restored after suspend (release %u, busy %u, wait loops %u, status4 %08x)\n",
-		agdsp_release_cnt, agdsp_busy_cnt, cnt, val);
+	/* the mailbox wake-up needs interrupts: done from resume_early */
+	agdsp_wake_pending = true;
 }
+
+/*
+ * Opening the access bridge is not enough when a vote is still held: the
+ * AUDCP only leaves deep sleep on the mailbox kick restore_access() sends.
+ * Run it before any other audio device resumes.
+ */
+static int agdsp_access_resume_early(struct device *dev)
+{
+	struct agdsp_access *dsp_ac = g_agdsp_access;
+	unsigned int val = 0;
+	int ret;
+
+	if (!agdsp_wake_pending)
+		return 0;
+	agdsp_wake_pending = false;
+	ret = restore_access();
+	regmap_read(dsp_ac->pmu_apb, dsp_ac->audcp_pmu_pwr_status4_reg, &val);
+	pr_info("gta8: AUDCP woken after suspend (release %u, busy %u, ret %d, status4 %08x -> %08x)\n",
+		agdsp_release_cnt, agdsp_busy_cnt, ret, agdsp_status4_asleep,
+		val);
+	return 0;
+}
+
+static const struct dev_pm_ops agdsp_access_pm_ops = {
+	.resume_early = pm_sleep_ptr(agdsp_access_resume_early),
+};
 
 static struct syscore_ops agdsp_access_syscore_ops = {
 	.suspend = agdsp_access_syscore_suspend,
@@ -871,6 +903,7 @@ static struct platform_driver agdsp_access_driver = {
 		.name = "agdsp_access",
 		.owner = THIS_MODULE,
 		.of_match_table = agdsp_access_of_match,
+		.pm = &agdsp_access_pm_ops,
 	},
 	.probe = agdsp_access_probe,
 };
