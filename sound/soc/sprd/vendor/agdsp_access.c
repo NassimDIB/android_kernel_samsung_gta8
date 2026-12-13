@@ -771,9 +771,9 @@ static unsigned int agdsp_release_cnt, agdsp_busy_cnt;
  * The codec driver keeps one vote for the whole uptime so that its digital
  * registers stay reachable. That vote is idle while the system sleeps, so
  * allow the suspend path to treat up to this many votes as "no user".
- * 0 keeps the previous behaviour (release only when nobody holds a vote).
+ * 0 restores the previous behaviour (release only when nobody holds a vote).
  */
-static unsigned int agdsp_suspend_idle_votes;
+static unsigned int agdsp_suspend_idle_votes = 1;
 module_param_named(suspend_idle_votes, agdsp_suspend_idle_votes, uint, 0644);
 MODULE_PARM_DESC(suspend_idle_votes,
 		 "Votes still considered idle when entering system suspend");
