@@ -94,7 +94,7 @@ required:
   - reset-gpios
   - port
 
-unevaluatedProperties: false
+additionalProperties: false
 
 examples:
   - |

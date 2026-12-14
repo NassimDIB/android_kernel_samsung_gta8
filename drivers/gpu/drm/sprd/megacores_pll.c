@@ -21,18 +21,26 @@
 
 #define AVERAGE(a, b) (min(a, b) + abs((b) - (a)) / 2)
 
+/* sharkle */
+#define VCO_BAND_LOW	750
+#define VCO_BAND_MID	1100
+#define VCO_BAND_HIGH	1500
+#define PHY_REF_CLK	26000
+
 static int dphy_calc_pll_param(struct dphy_pll *pll)
 {
+	const u32 khz = 1000;
 	const u32 mhz = 1000000;
 	const unsigned long long factor = 100;
 	unsigned long long tmp;
 	int i;
 
-	pll->potential_fvco = pll->freq / mhz;
+	pll->potential_fvco = pll->freq / khz;
+	pll->ref_clk = PHY_REF_CLK / khz;
 
 	for (i = 0; i < 4; ++i) {
-		if (pll->potential_fvco >= pll->platform->band_low &&
-		    pll->potential_fvco <= pll->platform->band_high) {
+		if (pll->potential_fvco >= VCO_BAND_LOW &&
+		    pll->potential_fvco <= VCO_BAND_HIGH) {
 			pll->fvco = pll->potential_fvco;
 			pll->out_sel = BIT(i);
 			break;
@@ -42,23 +50,21 @@ static int dphy_calc_pll_param(struct dphy_pll *pll)
 	if (pll->fvco == 0)
 		return -EINVAL;
 
-	if (pll->fvco >= pll->platform->band_low &&
-	    pll->fvco <= pll->platform->band_mid) {
+	if (pll->fvco >= VCO_BAND_LOW && pll->fvco <= VCO_BAND_MID) {
 		/* vco band control */
 		pll->vco_band = 0x0;
 		/* low pass filter control */
 		pll->lpf_sel = 1;
-	} else if (pll->fvco > pll->platform->band_mid &&
-		   pll->fvco <= pll->platform->band_high) {
+	} else if (pll->fvco > VCO_BAND_MID && pll->fvco <= VCO_BAND_HIGH) {
 		pll->vco_band = 0x1;
 		pll->lpf_sel = 0;
 	} else {
 		return -EINVAL;
 	}
 
-	pll->nint = pll->fvco / pll->platform->ref_clk;
+	pll->nint = pll->fvco / pll->ref_clk;
 	tmp = pll->fvco * factor * mhz;
-	do_div(tmp, pll->platform->ref_clk);
+	do_div(tmp, pll->ref_clk);
 	tmp = tmp - pll->nint * factor * mhz;
 	tmp *= BIT(20);
 	do_div(tmp, 100000000);
@@ -66,7 +72,7 @@ static int dphy_calc_pll_param(struct dphy_pll *pll)
 	pll->refin = 3; /* pre-divider bypass */
 	pll->sdm_en = true; /* use fraction N PLL */
 	pll->fdk_s = 0x1; /* fraction */
-	pll->cp_s = 0x2; /* match vendor sharkl5 BSP charge-pump setting */
+	pll->cp_s = 0x0;
 	pll->det_delay = 0x1;
 
 	return 0;
@@ -77,24 +83,20 @@ static void dphy_set_pll_reg(struct dphy_pll *pll, struct regmap *regmap)
 	u8 reg_val[9] = {0};
 	int i;
 
-	/*
-	 * nint (reg 0x06) is written last to match the vendor sharkl5 BSP,
-	 * which commits the integer divider after all other PLL registers.
-	 */
 	u8 reg_addr[] = {
-		0x03, 0x04, 0x08, 0x09, 0x0a,
-		0x0b, 0x0e, 0x0f, 0x06
+		0x03, 0x04, 0x06, 0x08, 0x09,
+		0x0a, 0x0b, 0x0e, 0x0f
 	};
 
 	reg_val[0] = 1 | (1 << 1) |  (pll->lpf_sel << 2);
 	reg_val[1] = pll->div | (1 << 3) | (pll->cp_s << 5) | (pll->fdk_s << 7);
-	reg_val[2] = pll->vco_band | (pll->sdm_en << 1) | (pll->refin << 2);
-	reg_val[3] = pll->kint >> 12;
-	reg_val[4] = pll->kint >> 4;
-	reg_val[5] = pll->out_sel | ((pll->kint & 0xf) << 4);
-	reg_val[6] = 1 << 4;
-	reg_val[7] = pll->det_delay;
-	reg_val[8] = pll->nint;
+	reg_val[2] = pll->nint;
+	reg_val[3] = pll->vco_band | (pll->sdm_en << 1) | (pll->refin << 2);
+	reg_val[4] = pll->kint >> 12;
+	reg_val[5] = pll->kint >> 4;
+	reg_val[6] = pll->out_sel | ((pll->kint << 4) & 0xf);
+	reg_val[7] = 1 << 4;
+	reg_val[8] = pll->det_delay;
 
 	for (i = 0; i < sizeof(reg_addr); ++i) {
 		regmap_write(regmap, reg_addr[i], reg_val[i]);
@@ -221,7 +223,7 @@ void dphy_timing_config(struct dsi_context *ctx)
 	u32 tmp = 0;
 
 	/* t_ui: 1 ui, byteck: 8 ui, half byteck: 4 ui */
-	t_ui = 1000 * scale / (pll->freq / 1000000);
+	t_ui = 1000 * scale / (pll->freq / 1000);
 	t_byteck = t_ui << 3;
 	t_half_byteck = t_ui << 2;
 	constant = t_ui << 1;

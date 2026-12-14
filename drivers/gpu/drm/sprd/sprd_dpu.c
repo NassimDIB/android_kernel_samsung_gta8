@@ -3,35 +3,31 @@
  * Copyright (C) 2020 Unisoc Inc.
  */
 
-#include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/delay.h>
 #include <linux/dma-buf.h>
 #include <linux/io.h>
-#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/platform_device.h>
-#include <linux/regmap.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_fb_dma_helper.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_gem_dma_helper.h>
+#include <drm/drm_gem_framebuffer_helper.h>
 
 #include "sprd_drm.h"
 #include "sprd_dpu.h"
 #include "sprd_dsi.h"
-#include "sprd_gem.h"
 
 /* Global control registers */
-#define REG_DPU_VERSION	0x00
 #define REG_DPU_CTRL	0x04
 #define REG_DPU_CFG0	0x08
-#define REG_DPU_CFG1	0x0C
-#define REG_DPU_CFG2	0x10
 #define REG_PANEL_SIZE	0x20
 #define REG_BLEND_SIZE	0x24
 #define REG_BG_COLOR	0x2C
@@ -56,6 +52,14 @@
 #define REG_DPI_CTRL		0x1F0
 #define REG_DPI_H_TIMING	0x1F4
 #define REG_DPI_V_TIMING	0x1F8
+
+/* MMU control registers */
+#define REG_MMU_EN			0x800
+#define REG_MMU_VPN_RANGE		0x80C
+#define REG_MMU_PPN1			0x83C
+#define REG_MMU_RANGE1			0x840
+#define REG_MMU_PPN2			0x844
+#define REG_MMU_RANGE2			0x848
 
 /* Global control bits */
 #define BIT_DPU_RUN			BIT(0)
@@ -316,7 +320,7 @@ static u32 drm_blend_to_dpu(struct drm_plane_state *state)
 static void sprd_dpu_layer(struct sprd_dpu *dpu, struct drm_plane_state *state)
 {
 	struct dpu_context *ctx = &dpu->ctx;
-	struct sprd_gem_obj *sprd_gem;
+	struct drm_gem_dma_object *dma_obj;
 	struct drm_framebuffer *fb = state->fb;
 	u32 addr, size, offset, pitch, blend, format, rotation;
 	u32 src_x = state->src_x >> 16;
@@ -327,15 +331,14 @@ static void sprd_dpu_layer(struct sprd_dpu *dpu, struct drm_plane_state *state)
 	u32 dst_y = state->crtc_y;
 	u32 alpha = state->alpha;
 	u32 index = state->zpos;
-	static int dump_count;
 	int i;
 
 	offset = (dst_x & 0xffff) | (dst_y << 16);
 	size = (src_w & 0xffff) | (src_h << 16);
 
 	for (i = 0; i < fb->format->num_planes; i++) {
-		sprd_gem = to_sprd_gem_obj(fb->obj[i]);
-		addr = sprd_gem->dma_addr + fb->offsets[i];
+		dma_obj = drm_fb_dma_get_gem_obj(fb, i);
+		addr = dma_obj->dma_addr + fb->offsets[i];
 
 		if (i == 0)
 			layer_reg_wr(ctx, REG_LAY_BASE_ADDR0, addr, index);
@@ -364,14 +367,6 @@ static void sprd_dpu_layer(struct sprd_dpu *dpu, struct drm_plane_state *state)
 	blend = drm_blend_to_dpu(state);
 	rotation = drm_rotation_to_dpu(state);
 
-	if (dump_count < 6) {
-		dump_count++;
-		drm_info(dpu->drm,
-			 "LAYDUMP[%d] idx=%u base=%08x size=%08x pitch=%u fmt=%08x num_planes=%u\n",
-			 dump_count, index, addr, size, pitch, format,
-			 fb->format->num_planes);
-	}
-
 	layer_reg_wr(ctx, REG_LAY_CTRL, BIT_DPU_LAY_EN |
 				format |
 				blend |
@@ -382,27 +377,6 @@ static void sprd_dpu_layer(struct sprd_dpu *dpu, struct drm_plane_state *state)
 static void sprd_dpu_flip(struct sprd_dpu *dpu)
 {
 	struct dpu_context *ctx = &dpu->ctx;
-	static int dump_count;
-
-	if (dump_count < 4) {
-		dump_count++;
-		drm_info(dpu->drm,
-			 "DPUDUMP[%d] stopped=%d CTRL=%08x INT_EN=%08x INT_STS=%08x DPI_CTRL=%08x\n",
-			 dump_count, ctx->stopped,
-			 readl(ctx->base + REG_DPU_CTRL),
-			 readl(ctx->base + REG_DPU_INT_EN),
-			 readl(ctx->base + REG_DPU_INT_STS),
-			 readl(ctx->base + REG_DPI_CTRL));
-		drm_info(dpu->drm,
-			 "DPUDUMP[%d] PANEL=%08x LAY_CTRL=%08x LAY_SIZE=%08x LAY_PITCH=%08x LAY_BASE0=%08x LAY_POS=%08x\n",
-			 dump_count,
-			 readl(ctx->base + REG_PANEL_SIZE),
-			 readl(ctx->base + REG_LAY_CTRL),
-			 readl(ctx->base + REG_LAY_SIZE),
-			 readl(ctx->base + REG_LAY_PITCH),
-			 readl(ctx->base + REG_LAY_BASE_ADDR0),
-			 readl(ctx->base + REG_LAY_POS));
-	}
 
 	/*
 	 * Make sure the dpu is in stop status. DPU has no shadow
@@ -417,10 +391,6 @@ static void sprd_dpu_flip(struct sprd_dpu *dpu)
 		if (!ctx->stopped) {
 			dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_REG_UPDATE);
 			dpu_wait_update_done(dpu);
-		} else {
-			dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_RUN);
-			dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_REG_UPDATE);
-			ctx->stopped = false;
 		}
 
 		dpu_reg_set(ctx, REG_DPU_INT_EN, BIT_DPU_INT_ERR);
@@ -431,94 +401,26 @@ static void sprd_dpu_flip(struct sprd_dpu *dpu)
 	}
 }
 
-static void sprd_dpu_reset(struct dpu_context *ctx)
-{
-	if (!ctx->rst_syscon)
-		return;
-
-	regmap_update_bits(ctx->rst_syscon, ctx->rst_offset,
-			   ctx->rst_mask, ctx->rst_mask);
-	udelay(10);
-	regmap_update_bits(ctx->rst_syscon, ctx->rst_offset,
-			   ctx->rst_mask, 0);
-	udelay(10);
-
-	/*
-	 * The DPU is now in a clean, stopped state. Mark it so that the
-	 * follow-up sprd_dpu_init() skips sprd_dpu_stop() - issuing STOP on a
-	 * freshly-reset DPU just times out waiting for a stop-done IRQ and
-	 * leaves it unable to start.
-	 */
-	ctx->stopped = true;
-}
-
-static void sprd_dpi_init(struct sprd_dpu *dpu);
-
 static void sprd_dpu_init(struct sprd_dpu *dpu)
 {
 	struct dpu_context *ctx = &dpu->ctx;
 	u32 int_mask = 0;
-	u32 dpu_version;
-
-	/* clear the bootloader's pinned state so our config can latch */
-	sprd_dpu_reset(ctx);
-
-	/*
-	 * The reset above wipes every DPU register, including the panel size
-	 * and DPI timing that sprd_dpi_init() programmed in mode_set_nofb
-	 * (which runs before this atomic_enable). Re-apply them here, after the
-	 * reset, or the DPU runs with PANEL_SIZE=0 / DPI timing=0 and can never
-	 * complete a frame (reg update done timeout, underflow, black screen).
-	 */
-	sprd_dpi_init(dpu);
-
-	dpu_version = readl(ctx->base + REG_DPU_VERSION);
 
 	writel(0x00, ctx->base + REG_BG_COLOR);
-
-	/*
-	 * DDR QoS (CFG1) and CFG2. Without the QoS priorities the DPU's DDR
-	 * read requests starve and the layer FIFO underflows on the first
-	 * frame (no vsync). Values from the vendor dpu-r4p0 driver:
-	 * awqos_high=0xa awqos_low=0xa arqos_high=0xd arqos_low=0xc | BIT18 | BIT22.
-	 */
-	writel((0xa << 12) | (0xa << 8) | (0xd << 4) | 0xc | BIT(18) | BIT(22),
-	       ctx->base + REG_DPU_CFG1);
-	writel(0x14002, ctx->base + REG_DPU_CFG2);
+	writel(0x00, ctx->base + REG_MMU_EN);
+	writel(0x00, ctx->base + REG_MMU_PPN1);
+	writel(0xffff, ctx->base + REG_MMU_RANGE1);
+	writel(0x00, ctx->base + REG_MMU_PPN2);
+	writel(0xffff, ctx->base + REG_MMU_RANGE2);
+	writel(0x1ffff, ctx->base + REG_MMU_VPN_RANGE);
 
 	if (ctx->if_type == SPRD_DPU_IF_DPI) {
 		/* use dpi as interface */
 		dpu_reg_clr(ctx, REG_DPU_CFG0, BIT_DPU_IF_EDPI);
-
-		if (dpu_version < 0x300) {
-			/* disable Halt function for SPRD DSI */
-			dpu_reg_clr(ctx, REG_DPI_CTRL, BIT_DPU_DPI_HALT_EN);
-			/* select te from external pad */
-			dpu_reg_set(ctx, REG_DPI_CTRL, BIT_DPU_EDPI_FROM_EXTERNAL_PAD);
-		} else {
-			/*
-			 * Keep BIT_DPU_DPI_HALT_EN CLEARED (free-running DPI), NOT
-			 * set. The vendor BSP sets it so the DPU's DPI output gates
-			 * on the DSI ready/ack handshake, and an earlier session
-			 * re-enabled it on the theory that the flags=3 burst fix
-			 * (lanes now streaming, PHY_STATUS=0x1f02) had finally made
-			 * the handshake completable.
-			 *
-			 * The two captured dmesg logs (2026-06-26,
-			 * good-fbcon-dmesg.log vs bad-fbcon-dmesg.log) disprove that:
-			 *  - The only state that ever lights the panel (U-Boot
-			 *    handoff, fbcon visible) has DPI_CTRL=0x00000000 AND
-			 *    DSI_MODE_CFG=0x0 -- both halt halves OFF, DPU free-runs.
-			 *  - The black kernel-native state had DPI_CTRL=0x00010000
-			 *    (this HALT_EN bit) AND DSI_MODE_CFG=0x2. Both halves on,
-			 *    lanes park in stopstate (PHY_STATUS=0x1f32), no scanout.
-			 * Enabling the halt handshake has produced a black panel on
-			 * every measurement; free-running is the only proven-good
-			 * config. Pair this with DSI_MODE_CFG=0 in sprd_dsi.c
-			 * (sprd_dsi_set_work_mode). See DISPLAY-KNOWN-GOOD-DSI-STATE.md.
-			 */
-			dpu_reg_clr(ctx, REG_DPI_CTRL, BIT_DPU_DPI_HALT_EN);
-		}
+		/* disable Halt function for SPRD DSI */
+		dpu_reg_clr(ctx, REG_DPI_CTRL, BIT_DPU_DPI_HALT_EN);
+		/* select te from external pad */
+		dpu_reg_set(ctx, REG_DPI_CTRL, BIT_DPU_EDPI_FROM_EXTERNAL_PAD);
 
 		/* enable dpu update done INT */
 		int_mask |= BIT_DPU_INT_UPDATE_DONE;
@@ -545,14 +447,6 @@ static void sprd_dpu_init(struct sprd_dpu *dpu)
 	}
 
 	writel(int_mask, ctx->base + REG_DPU_INT_EN);
-
-	/*
-	 * The DPU is usually enabled by the bootloader to show
-	 * a splash screen. Stop it here when the kernel initializes
-	 * the display.
-	 */
-	if (!ctx->stopped)
-		sprd_dpu_stop(dpu);
 }
 
 static void sprd_dpu_fini(struct sprd_dpu *dpu)
@@ -592,7 +486,6 @@ void sprd_dpu_run(struct sprd_dpu *dpu)
 	struct dpu_context *ctx = &dpu->ctx;
 
 	dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_RUN);
-	dpu_reg_set(ctx, REG_DPU_CTRL, BIT_DPU_REG_UPDATE);
 
 	ctx->stopped = false;
 }
@@ -684,6 +577,7 @@ static const struct drm_plane_helper_funcs sprd_plane_helper_funcs = {
 static const struct drm_plane_funcs sprd_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
 	.disable_plane	= drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
 	.reset = drm_atomic_helper_plane_reset,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
@@ -736,13 +630,6 @@ static void sprd_crtc_mode_set_nofb(struct drm_crtc *crtc)
 			dpu->ctx.if_type = SPRD_DPU_IF_DPI;
 		else
 			dpu->ctx.if_type = SPRD_DPU_IF_EDPI;
-	}
-
-	if (dpu->ctx.dpi_clk && mode->clock) {
-		int ret = clk_set_rate(dpu->ctx.dpi_clk, mode->clock * 1000);
-		if (ret)
-			dev_warn(crtc->dev->dev, "failed to set dpi clock to %d Hz: %d\n",
-				 mode->clock * 1000, ret);
 	}
 
 	sprd_dpi_init(dpu);
@@ -817,6 +704,7 @@ static const struct drm_crtc_helper_funcs sprd_crtc_helper_funcs = {
 };
 
 static const struct drm_crtc_funcs sprd_crtc_funcs = {
+	.destroy	= drm_crtc_cleanup,
 	.set_config	= drm_atomic_helper_set_config,
 	.page_flip	= drm_atomic_helper_page_flip,
 	.reset		= drm_atomic_helper_crtc_reset,
@@ -908,78 +796,6 @@ static int sprd_dpu_context_init(struct sprd_dpu *dpu,
 	if (ctx->irq < 0)
 		return ctx->irq;
 
-	ctx->clk = devm_clk_get_optional_enabled(dev, "core");
-	if (IS_ERR(ctx->clk)) {
-		dev_err(dev, "failed to get DPU core clock\n");
-		return PTR_ERR(ctx->clk);
-	}
-
-	/*
-	 * The "core" clock above is actually CLK_DISPC_EB - the APB enable
-	 * gate that lets us touch DPU registers. The DPU pipeline matrix
-	 * clock (CLK_DISPC0, "dispc0-clk" in clk_summary) is a separate
-	 * thing that vendor's BSP calls clk_dpu_core and explicitly
-	 * prepare_enables. Without it the DPU register block is reachable
-	 * but the pipeline itself can't tick - no scanout, no VSYNC, no
-	 * frames. Until 2026-06 mainline relied on clk_ignore_unused
-	 * leaving the bootloader's rate in place; with proper PM that
-	 * stops working.
-	 */
-	ctx->pipe_clk = devm_clk_get_optional_enabled(dev, "clk");
-	if (IS_ERR(ctx->pipe_clk)) {
-		dev_err(dev, "failed to get DPU pipeline clock\n");
-		return PTR_ERR(ctx->pipe_clk);
-	}
-	if (ctx->pipe_clk) {
-		int ret = clk_set_rate(ctx->pipe_clk, 384000000);
-
-		if (ret)
-			dev_warn(dev, "failed to set pipe clock rate: %d\n", ret);
-	}
-
-	/*
-	 * The DPU "dpi" clock is the pixel clock that feeds the DPI block.
-	 * Mainline only requested "core" so the framework never had a real
-	 * prepare/enable on the pixel clock: on sharkl5pro it only ran at all
-	 * because clk_ignore_unused left the bootloader's rate alone, but the
-	 * clock framework still saw it as unprepared, so transitions and any
-	 * future PM activity would gate it. Without a properly framework-
-	 * prepared pixel clock the DPI block can't drive valid frames into
-	 * the DSI controller, which then never asserts ready and the
-	 * DPU<->DSI halt handshake stalls forever.
-	 */
-	ctx->dpi_clk = devm_clk_get_optional_enabled(dev, "dpi");
-	if (IS_ERR(ctx->dpi_clk)) {
-		dev_err(dev, "failed to get DPU dpi clock\n");
-		return PTR_ERR(ctx->dpi_clk);
-	}
-	if (ctx->dpi_clk) {
-		int ret = clk_set_rate(ctx->dpi_clk, 170000000);
-
-		if (ret)
-			dev_warn(dev, "failed to set dpi clock rate: %d\n", ret);
-	}
-
-	/*
-	 * Optional hardware reset. The bootloader leaves the DPU running and
-	 * (with clk/regulator_ignore_unused) pinned; its shadow registers then
-	 * never latch our config. A soft reset before bring-up clears that.
-	 * reset-syscon = <&ap_ahb_regs offset mask>.
-	 */
-	{
-		u32 args[2];
-
-		ctx->rst_syscon = syscon_regmap_lookup_by_phandle_args(dev->of_node,
-								       "reset-syscon",
-								       2, args);
-		if (IS_ERR(ctx->rst_syscon)) {
-			ctx->rst_syscon = NULL;
-		} else {
-			ctx->rst_offset = args[0];
-			ctx->rst_mask = args[1];
-		}
-	}
-
 	/* disable and clear interrupts before register dpu IRQ. */
 	writel(0x00, ctx->base + REG_DPU_INT_EN);
 	writel(0xff, ctx->base + REG_DPU_INT_CLR);
@@ -1018,26 +834,11 @@ static int sprd_dpu_bind(struct device *dev, struct device *master, void *data)
 	if (ret)
 		return ret;
 
-	if (device_iommu_mapped(dev)) {
-		ret = sprd_drm_iommu_attach(drm, dev);
-		if (ret)
-			return ret;
-	}
-
 	return 0;
-}
-
-static void sprd_dpu_unbind(struct device *dev,
-			    struct device *master, void *data)
-{
-	struct drm_device *drm = data;
-
-	sprd_drm_iommu_detach(drm, dev);
 }
 
 static const struct component_ops dpu_component_ops = {
 	.bind = sprd_dpu_bind,
-	.unbind = sprd_dpu_unbind,
 };
 
 static const struct of_device_id dpu_match_table[] = {
