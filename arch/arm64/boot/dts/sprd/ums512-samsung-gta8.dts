@@ -379,6 +379,11 @@
 };
 
 /* eMMC storage (HS400 8-bit) */
+/* Stock supplies the eMMC at 3.0 V (voltage-ranges = <3000 3000>) */
+&vddemmccore {
+	regulator-max-microvolt = <3000000>;
+};
+
 &sdio3 {
 	status = "okay";
 	vmmc-supply = <&vddemmccore>;
