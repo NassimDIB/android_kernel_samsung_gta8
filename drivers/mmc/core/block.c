@@ -64,7 +64,9 @@
 #include "mmc_ops.h"
 #include "quirks.h"
 #include "sd_ops.h"
+#ifdef CONFIG_GTA8_BRINGUP
 #include "gta8_rpmb_filter.h"
+#endif
 
 MODULE_ALIAS("mmc:block");
 #ifdef MODULE_PARAM_PREFIX
@@ -88,6 +90,7 @@ MODULE_ALIAS("mmc:block");
 
 static DEFINE_MUTEX(block_mutex);
 
+#ifdef CONFIG_GTA8_BRINGUP
 /*
  * Bring-up safety net: raw ioctl commands aimed at the internal eMMC are
  * filtered unless gta8_rpmb=rw is given. See gta8_rpmb_filter.h.
@@ -126,6 +129,12 @@ static bool gta8_rpmb_filter_active(struct mmc_card *card)
 {
 	return gta8_rpmb_mode != GTA8_RPMB_RW && card && mmc_card_mmc(card);
 }
+#else
+static inline bool gta8_rpmb_filter_active(struct mmc_card *card)
+{
+	return false;
+}
+#endif
 
 /*
  * The defaults come from config options but can be overriden by module
@@ -527,6 +536,7 @@ static int mmc_blk_ioctl_copy_to_user(struct mmc_ioc_cmd __user *ic_ptr,
 	return 0;
 }
 
+#ifdef CONFIG_GTA8_BRINGUP
 /*
  * Every command of a sequence is checked before the first one is issued, so
  * a refused sequence has no effect on the card at all.
@@ -570,6 +580,14 @@ static int gta8_mmc_ioc_filter(struct mmc_card *card,
 
 	return 0;
 }
+#else
+static inline int gta8_mmc_ioc_filter(struct mmc_card *card,
+				      struct mmc_blk_ioc_data **idatas,
+				      unsigned int count, bool rpmb)
+{
+	return 0;
+}
+#endif
 
 static int __mmc_blk_ioctl_cmd(struct mmc_card *card, struct mmc_blk_data *md,
 			       struct mmc_blk_ioc_data **idatas, int i)
@@ -2012,6 +2030,7 @@ static inline bool mmc_blk_cmd_started(struct mmc_blk_request *brq)
  *	3. try to reset the card
  *	4. read one sector at a time
  */
+#ifdef CONFIG_GTA8_BRINGUP
 /* Bring-up diagnostic: host state when a card stops answering. */
 static void gta8_mmc_diag(struct mmc_host *host, const char *when)
 {
@@ -2042,6 +2061,11 @@ static void gta8_mmc_diag(struct mmc_host *host, const char *when)
 		pr_err("%s: diag card_busy=%d\n", mmc_hostname(host),
 		       host->ops->card_busy(host));
 }
+#else
+static inline void gta8_mmc_diag(struct mmc_host *host, const char *when)
+{
+}
+#endif
 
 static void mmc_blk_mq_rw_recovery(struct mmc_queue *mq, struct request *req)
 {
@@ -3559,8 +3583,10 @@ static int __init mmc_blk_init(void)
 {
 	int res;
 
+#ifdef CONFIG_GTA8_BRINGUP
 	pr_info("gta8_rpmb: internal eMMC ioctl filter mode: %s\n",
 		gta8_rpmb_mode_name());
+#endif
 
 	res  = bus_register(&mmc_rpmb_bus_type);
 	if (res < 0) {

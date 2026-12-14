@@ -18,6 +18,18 @@ config SPRD_AUDCP_BOOT
 	  (AUDCP / AGDSP) on Spreadtrum/Unisoc SoCs, so the sprd-agdsp IPC
 	  and ASoC audio stack can communicate with it.
 
+config GTA8_BRINGUP
+	bool "Galaxy Tab A8 bring-up safety nets"
+	depends on ARCH_SPRD
+	help
+	  Aids used while the Galaxy Tab A8 (SM-X200) port is tested from a
+	  recovery image next to the stock system: the gta8_hide_parts= and
+	  gta8_rpmb= command line filters that keep a test userspace away
+	  from the stock partitions and from the eMMC RPMB, the gta8.kmax=
+	  restart delay, and a trace of init exiting.
+
+	  Not meant for a production kernel. If unsure, say N.
+
 config GTA8_SLPDBG
 	bool "UMS512 sleep-condition register report"
 	depends on ARCH_SPRD && PM_SLEEP

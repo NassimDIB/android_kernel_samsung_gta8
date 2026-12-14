@@ -1423,6 +1423,7 @@ late_initcall(reboot_ksysfs_init);
 
 #endif
 
+#ifdef CONFIG_GTA8_BRINGUP
 /*
  * Bring-up safety net: gta8.kmax=<seconds> restarts the machine after the
  * given delay whatever state userspace is in.
@@ -1452,3 +1453,4 @@ static int __init gta8_kmax_init(void)
 	return 0;
 }
 late_initcall(gta8_kmax_init);
+#endif

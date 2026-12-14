@@ -526,6 +526,7 @@ static bool disk_unlock_native_capacity(struct gendisk *disk)
 	return true;
 }
 
+#ifdef CONFIG_GTA8_BRINGUP
 /*
  * Bring-up safety net: partitions of the named disk whose GPT name is listed
  * in gta8_hide_parts=<disk>:<name>[,<name>...] are not registered at all, so
@@ -564,6 +565,13 @@ static bool gta8_part_hidden(struct gendisk *disk,
 	}
 	return false;
 }
+#else
+static inline bool gta8_part_hidden(struct gendisk *disk,
+				    struct parsed_partitions *state, int p)
+{
+	return false;
+}
+#endif
 
 static bool blk_add_partition(struct gendisk *disk,
 		struct parsed_partitions *state, int p)

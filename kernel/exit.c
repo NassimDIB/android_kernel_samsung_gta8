@@ -1088,7 +1088,7 @@ void __noreturn make_task_dead(int signr)
 	do_exit(signr);
 }
 
-
+#ifdef CONFIG_GTA8_BRINGUP
 static void gta8_trace_init_exit(const char *what, int code)
 {
 	struct mm_struct *mm = current->mm;
@@ -1126,6 +1126,11 @@ static void gta8_trace_init_exit(const char *what, int code)
 	}
 	mmap_read_unlock(mm);
 }
+#else
+static inline void gta8_trace_init_exit(const char *what, int code)
+{
+}
+#endif
 
 SYSCALL_DEFINE1(exit, int, error_code)
 {
