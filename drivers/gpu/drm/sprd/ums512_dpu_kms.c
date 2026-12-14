@@ -136,8 +136,11 @@
 #define DSI_GEN_HDR		0x6c
 #define DSI_GEN_PLD_DATA	0x70
 #define DSI_CMD_MODE_STATUS	0x98
+#define DSI_RDATA_FIFO_EMPTY	BIT(1)
 #define DSI_WDATA_FIFO_EMPTY	BIT(3)
 #define DSI_CMD_FIFO_EMPTY	BIT(5)
+#define DSI_RDCMD_DONE		BIT(7)
+#define DSI_TA_EN		0xb8
 #define DSI_PHY_CLK_LANE_LP	0x74	/* bit 0: HS clock request */
 #define DSI_PHY_STATUS		0x9c
 #define DSI_PHY_LOCK		BIT(1)
@@ -229,6 +232,7 @@ struct ums512_dpu {
 	unsigned int off_level_used;	/* level applied by the last screen off */
 	u32 dsi_vid_saved;		/* DSI host state before command mode */
 	u32 dsi_lane_saved;
+	struct delayed_work status_work;	/* panel status read-back */
 };
 
 #define to_dpu(dev) container_of(dev, struct ums512_dpu, drm)
@@ -422,6 +426,106 @@ static int dpu_dsi_dcs_write(struct ums512_dpu *dpu, const u8 *buf, size_t len)
 	writel(hdr, dpu->dsi + DSI_GEN_HDR);
 
 	return 0;
+}
+
+static int dpu_dsi_wait_all(struct ums512_dpu *dpu, u32 bits, unsigned long us);
+
+/*
+ * One DCS read on virtual channel 0. The answer comes back in low-power mode
+ * after a bus turnaround; during video it is scheduled in the blanking.
+ */
+static int dpu_dsi_dcs_read(struct ums512_dpu *dpu, u8 reg, u8 *buf, size_t len)
+{
+	const u32 empty = DSI_WDATA_FIFO_EMPTY | DSI_CMD_FIFO_EMPTY;
+	size_t n = 0;
+	u32 v;
+	int i, ret;
+
+	if (!len || len > 8)
+		return -EINVAL;
+
+	v = readl(dpu->dsi + DSI_VID_MODE_CFG);
+	if (!(v & DSI_VID_LP_CMD_EN))
+		writel(v | DSI_VID_LP_CMD_EN, dpu->dsi + DSI_VID_MODE_CFG);
+	v = readl(dpu->dsi + DSI_CMD_MODE_CFG);
+	if ((v & DSI_CMD_LP_ALL) != DSI_CMD_LP_ALL)
+		writel(v | DSI_CMD_LP_ALL, dpu->dsi + DSI_CMD_MODE_CFG);
+	if (!(readl(dpu->dsi + DSI_TA_EN) & 1))
+		writel(1, dpu->dsi + DSI_TA_EN);
+
+	ret = dpu_dsi_wait_all(dpu, empty, 20000);
+	if (ret)
+		return ret;
+
+	/* Leftovers of an earlier answer would be taken for this one. */
+	for (i = 0; i < 16; i++) {
+		if (readl(dpu->dsi + DSI_CMD_MODE_STATUS) & DSI_RDATA_FIFO_EMPTY)
+			break;
+		readl(dpu->dsi + DSI_GEN_PLD_DATA);
+	}
+
+	writel(MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE | len << 8,
+	       dpu->dsi + DSI_GEN_HDR);
+	ret = dpu_dsi_wait_all(dpu, empty, 100000);
+	if (ret)
+		return ret;
+
+	writel(MIPI_DSI_DCS_READ | reg << 8, dpu->dsi + DSI_GEN_HDR);
+	ret = readl_poll_timeout(dpu->dsi + DSI_CMD_MODE_STATUS, v,
+				 (v & DSI_RDCMD_DONE) &&
+				 !(v & DSI_RDATA_FIFO_EMPTY), 100, 200000);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < 16; i++) {
+		v = readl(dpu->dsi + DSI_GEN_PLD_DATA);
+		for (ret = 0; ret < 4 && n < len; ret++)
+			buf[n++] = v >> (8 * ret);
+		if (readl(dpu->dsi + DSI_CMD_MODE_STATUS) & DSI_RDATA_FIFO_EMPTY)
+			break;
+	}
+
+	return n;
+}
+
+/*
+ * The registers of the vendor ESD check (sprd,esd-check-register), expected
+ * 0x0a: 9d, 0x09: 80 73 06, 0x45: 07 while the panel displays.
+ */
+static void dpu_panel_status_work(struct work_struct *work)
+{
+	static const struct { u8 reg; u8 len; } rd[] = {
+		{ MIPI_DCS_GET_POWER_MODE, 1 },
+		{ MIPI_DCS_GET_DISPLAY_STATUS, 3 },
+		{ MIPI_DCS_GET_SCANLINE, 1 },
+	};
+	struct ums512_dpu *dpu = container_of(to_delayed_work(work),
+					      struct ums512_dpu, status_work);
+	char line[96];
+	unsigned int i, pos = 0;
+	u8 buf[8];
+	int ret;
+
+	mutex_lock(&dpu->bl_lock);
+	if (dpu->screen_off || dpu->panel_asleep) {
+		mutex_unlock(&dpu->bl_lock);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(rd); i++) {
+		memset(buf, 0, sizeof(buf));
+		ret = dpu_dsi_dcs_read(dpu, rd[i].reg, buf, rd[i].len);
+		if (ret < 0)
+			pos += scnprintf(line + pos, sizeof(line) - pos,
+					 " %02x: error %d (status %08x)",
+					 rd[i].reg, ret,
+					 readl(dpu->dsi + DSI_CMD_MODE_STATUS));
+		else
+			pos += scnprintf(line + pos, sizeof(line) - pos,
+					 " %02x: %*ph", rd[i].reg, ret, buf);
+	}
+	mutex_unlock(&dpu->bl_lock);
+
+	drm_info(&dpu->drm, "panel status:%s\n", line);
 }
 
 static u32 dpu_bl_hw_level(struct ums512_dpu *dpu, u32 level)
@@ -1053,6 +1157,7 @@ static void dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 			 "screen on: level 0: panel sleep out + display on %s, backlight restored, touch %s\n",
 			 dpu_panel_result(ret), tp ? "notified" : "not notified");
 	dpu->screen_off = false;
+	schedule_delayed_work(&dpu->status_work, msecs_to_jiffies(500));
 }
 
 static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -1062,6 +1167,8 @@ static void dpu_crtc_atomic_disable(struct drm_crtc *crtc,
 	unsigned int level = dpu_off_level_get(dpu);
 	unsigned int i;
 	int ret;
+
+	cancel_delayed_work_sync(&dpu->status_work);
 
 	/* The in-cell touch controller is quiesced before its panel. */
 	if (dpu_tp_follow) {
@@ -1471,6 +1578,7 @@ static int dpu_probe(struct platform_device *pdev)
 	drm = &dpu->drm;
 	spin_lock_init(&dpu->lock);
 	init_completion(&dpu->stop_done);
+	INIT_DELAYED_WORK(&dpu->status_work, dpu_panel_status_work);
 	platform_set_drvdata(pdev, drm);
 
 	/* The DPU master port carries 32-bit addresses. */
@@ -1494,6 +1602,7 @@ static int dpu_probe(struct platform_device *pdev)
 		dpi_clk = NULL;
 
 	dpu_regdump_run(dpu, pdev);
+	schedule_delayed_work(&dpu->status_work, 3 * HZ);
 
 	of_property_read_u32(dev->of_node, "width-mm", &dpu->width_mm);
 	of_property_read_u32(dev->of_node, "height-mm", &dpu->height_mm);
