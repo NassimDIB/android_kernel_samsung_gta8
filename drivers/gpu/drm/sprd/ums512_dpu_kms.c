@@ -179,7 +179,7 @@ MODULE_PARM_DESC(tp_follow,
  * 2: 1 + deep standby, reset held low, AVEE/AVDD cut.
  */
 #define OFF_LEVEL_MAX		2
-static unsigned int dpu_off_level;
+static unsigned int dpu_off_level = OFF_LEVEL_MAX;
 module_param_named(off_level, dpu_off_level, uint, 0644);
 MODULE_PARM_DESC(off_level,
 		 "Screen off depth (0: sleep in only, 1: DPU stop + panel re-init, 2: 1 + panel supplies off)");
