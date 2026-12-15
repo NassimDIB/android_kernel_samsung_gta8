@@ -196,7 +196,12 @@ static int sprd_musb_set_mode(struct musb *musb, u8 mode)
 		new_role = USB_ROLE_DEVICE;
 		break;
 	case MUSB_OTG:
-		new_role = USB_ROLE_NONE;
+		/* no role source yet: start in the board's default role */
+		if (usb_get_role_switch_default_mode(glue->dev) ==
+		    USB_DR_MODE_PERIPHERAL)
+			new_role = USB_ROLE_DEVICE;
+		else
+			new_role = USB_ROLE_NONE;
 		break;
 	default:
 		dev_err(glue->dev, "Invalid mode request\n");
