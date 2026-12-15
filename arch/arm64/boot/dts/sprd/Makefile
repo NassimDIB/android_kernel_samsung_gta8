@@ -5,5 +5,4 @@ dtb-$(CONFIG_ARCH_SPRD) += sc9836-openphone.dtb 	\
 			ums512-1h10.dtb			\
 			ums512-rg-rotate.dtb		\
 			ums512-samsung-gta8.dtb		\
-			ums9230-reeder-s19mps.dtb	\
 			ums9620-2h10.dtb
