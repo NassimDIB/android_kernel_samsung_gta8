@@ -962,6 +962,15 @@ config CHARGER_CROS_CONTROL
 	  This driver can also be built as a module. If so, the module will be
 	  called cros_charge-control.
 
+config CHARGER_SGM4154X
+	tristate "SG Micro SGM4154x charger OTG boost driver"
+	depends on I2C
+	depends on REGULATOR
+	select REGMAP_I2C
+	help
+	  Say Y here to enable the VBUS boost output of the SG Micro
+	  SGM4154x battery charger, used to power USB accessories.
+
 config CHARGER_SC2731
 	tristate "Spreadtrum SC2731 charger driver"
 	depends on MFD_SC27XX_PMIC || COMPILE_TEST
