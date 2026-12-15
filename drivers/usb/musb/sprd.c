@@ -11,6 +11,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/extcon.h>
 #include <linux/usb/role.h>
 #include "musb_core.h"
 #include "sprd_dma.h"
@@ -25,6 +26,9 @@ struct sprd_glue {
 	enum usb_role role_suspended;
 	struct usb_role_switch *role_sw;
 	struct regulator *vbus;
+	struct extcon_dev *edev;
+	struct notifier_block extcon_nb;
+	struct work_struct extcon_work;
 };
 
 static int sprd_otg_switch_set(struct sprd_glue *glue, enum usb_role role)
@@ -138,6 +142,44 @@ static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
 	return glue->role;
 }
 
+/*
+ * Cable detection from the PMIC Type-C controller, as the vendor glue does:
+ * EXTCON_USB_HOST means an accessory to power and enumerate, EXTCON_USB a
+ * host or charger on the other end.
+ */
+static enum usb_role sprd_extcon_role(struct sprd_glue *glue)
+{
+	if (extcon_get_state(glue->edev, EXTCON_USB_HOST) > 0)
+		return USB_ROLE_HOST;
+	if (extcon_get_state(glue->edev, EXTCON_USB) > 0)
+		return USB_ROLE_DEVICE;
+
+	return USB_ROLE_NONE;
+}
+
+static void sprd_extcon_work(struct work_struct *work)
+{
+	struct sprd_glue *glue = container_of(work, struct sprd_glue,
+					      extcon_work);
+	enum usb_role role = sprd_extcon_role(glue);
+
+	if (!glue->role_sw)
+		return;
+
+	dev_info(glue->dev, "cable detection: %s\n", usb_role_string(role));
+	usb_role_switch_set_role(glue->role_sw, role);
+}
+
+static int sprd_extcon_notifier(struct notifier_block *nb,
+				unsigned long event, void *data)
+{
+	struct sprd_glue *glue = container_of(nb, struct sprd_glue, extcon_nb);
+
+	schedule_work(&glue->extcon_work);
+
+	return NOTIFY_DONE;
+}
+
 static int sprd_otg_switch_init(struct sprd_glue *glue)
 {
 	struct usb_role_switch_desc role_sx_desc = { 0 };
@@ -197,11 +239,11 @@ static int sprd_musb_set_mode(struct musb *musb, u8 mode)
 		break;
 	case MUSB_OTG:
 		/* no role source yet: start in the board's default role */
-		if (usb_get_role_switch_default_mode(glue->dev) ==
+		new_role = glue->edev ? sprd_extcon_role(glue) : USB_ROLE_NONE;
+		if (new_role == USB_ROLE_NONE &&
+		    usb_get_role_switch_default_mode(glue->dev) ==
 		    USB_DR_MODE_PERIPHERAL)
 			new_role = USB_ROLE_DEVICE;
-		else
-			new_role = USB_ROLE_NONE;
 		break;
 	default:
 		dev_err(glue->dev, "Invalid mode request\n");
@@ -370,6 +412,21 @@ static int sprd_musb_probe(struct platform_device *pdev)
 		if (ret == -EPROBE_DEFER)
 			return dev_err_probe(dev, ret, "failed to get vbus\n");
 		glue->vbus = NULL;
+	}
+
+	INIT_WORK(&glue->extcon_work, sprd_extcon_work);
+	if (of_property_present(np, "extcon")) {
+		glue->edev = extcon_get_edev_by_phandle(dev, 0);
+		if (IS_ERR(glue->edev))
+			return dev_err_probe(dev, PTR_ERR(glue->edev),
+					     "failed to get extcon\n");
+
+		glue->extcon_nb.notifier_call = sprd_extcon_notifier;
+		ret = devm_extcon_register_notifier_all(dev, glue->edev,
+							&glue->extcon_nb);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to register extcon notifier\n");
 	}
 
 	platform_set_drvdata(pdev, glue);

@@ -481,7 +481,14 @@
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
+	extcon = <&pmic_typec>, <&pmic_typec>;
 	vbus-supply = <&usb_otg_vbus>;
+};
+
+/* PMIC Type-C controller: reports what is attached, as in the vendor tree */
+&pmic_typec {
+	status = "okay";
+	use_pdhub_c2c;
 };
 
 /* Battery charger; only its OTG boost output is driven for now */

@@ -150,6 +150,17 @@
 			status = "disabled";
 		};
 
+		pmic_typec: typec@380 {
+			compatible = "sprd,sc27xx-typec", "sprd,sc2730-typec";
+			interrupt-parent = <&sc2730_pmic>;
+			interrupts = <8>;
+			reg = <0x380>;
+			mode = <2>;
+			nvmem-cells = <&typec_cc1_cc2_cal>, <&typec_cc1_cc2_cal>;
+			nvmem-cell-names = "typec_cc1_cal", "typec_cc2_cal";
+			status = "disabled";
+		};
+
 		pmic_typec_pd: pd@e00 {
 			compatible = "sprd,sc2730-pd";
 			reg = <0xe00>, <0x380>;
