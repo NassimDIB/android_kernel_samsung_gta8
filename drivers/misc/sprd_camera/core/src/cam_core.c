@@ -6896,7 +6896,7 @@ static int camcore_full_raw_switch(struct camera_module *module)
 			cam_buf_free(&pframe->buf);
 			cam_queue_empty_frame_put(pframe);
 		} else {
-			pr_debug("frame %p,idx %d,cnt %d,phy_addr %p\n",
+			pr_debug("frame %p,idx %d,phy_addr %p\n",
 				pframe, i, (void *)pframe->buf.addr_vir[0]);
 		}
 	}

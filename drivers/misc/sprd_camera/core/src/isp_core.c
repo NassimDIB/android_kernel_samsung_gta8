@@ -3078,7 +3078,7 @@ static int ispcore_statis_buffer_cfg(
 	else if (input->type == STATIS_GTMHIST)
 		statis_q = &pctx->gtmhist_result_queue;
 	else {
-		pr_warn("statis type %d not support\n");
+		pr_warn("statis type %d not support\n", input->type);
 		return 0;
 	}
 
