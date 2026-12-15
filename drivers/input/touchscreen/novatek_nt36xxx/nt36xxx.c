@@ -2756,6 +2756,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		platdata = devm_kzalloc(&client->dev,sizeof(struct nvt_ts_platdata), GFP_KERNEL);
 		if (!platdata) {
 			input_err(true, &client->dev, "%s: Failed to allocate platform data\n", __func__);
+			ret = -ENOMEM;
 			goto err_alloc_platdata_failed;
 		}
 
@@ -2765,6 +2766,9 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 			input_err(true, &client->dev, "%s: Failed to parse dt(%d)\n", __func__, ret);
 			goto err_parse_dt_failed;
 		}
+	} else {
+		ret = -ENODEV;
+		goto err_alloc_platdata_failed;
 	}
 
 	//---request and config GPIOs---
