@@ -10,6 +10,13 @@ config SPRD_AUDCP_BOOT
 	  (AUDCP / AGDSP) on Spreadtrum/Unisoc SoCs, so the ASoC audio stack can
 	  communicate with it.
 
+config TARGET_UMS512_1H10
+	bool "Samsung UMS512 1H10 board (Galaxy Tab A8)"
+	depends on ARCH_SPRD
+	help
+	  Enable the Galaxy Tab A8 specific parts of the vendor power,
+	  Type-C and charging drivers.
+
 config GTA8_BRINGUP
 	bool "Galaxy Tab A8 bring-up safety nets"
 	depends on ARCH_SPRD

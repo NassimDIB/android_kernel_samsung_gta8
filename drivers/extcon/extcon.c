@@ -52,6 +52,16 @@ static const struct __extcon_info {
 		.id = EXTCON_USB_HOST,
 		.name = "USB-HOST",
 	},
+	[EXTCON_SINK] = {
+		.type = EXTCON_TYPE_USB,
+		.id = EXTCON_SINK,
+		.name = "SINK",
+	},
+	[EXTCON_SOURCE] = {
+		.type = EXTCON_TYPE_USB,
+		.id = EXTCON_SOURCE,
+		.name = "SOURCE",
+	},
 
 	/* Charging external connector */
 	[EXTCON_CHG_USB_SDP] = {
