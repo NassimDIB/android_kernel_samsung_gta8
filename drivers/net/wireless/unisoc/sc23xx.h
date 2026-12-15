@@ -117,6 +117,7 @@ struct sc23xx_dev {
 	struct ieee80211_supported_band band_2ghz;
 	struct ieee80211_supported_band band_5ghz;
 	u8 max_mc_mac_addrs;
+	struct notifier_block inetaddr_nb;
 
 	struct mutex cmd_lock;
 	struct sk_buff_head rsp_q;

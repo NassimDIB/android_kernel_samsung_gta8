@@ -385,6 +385,44 @@ int sc23xx_cmd_set_suspend(struct sc23xx_vif *vif, bool suspend)
 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
 }
 
+/*
+ * Tells the firmware whether the host display is off. The vendor driver sends
+ * this on the SETSUSPENDMODE private command; with the screen reported off the
+ * firmware stops waking the host for broadcast and multicast traffic.
+ */
+int sc23xx_cmd_set_screen_off(struct sc23xx_vif *vif, bool off)
+{
+	struct sk_buff *skb;
+
+	skb = sc23xx_cmd_alloc_skb(CMD_POWER_SAVE, 2, vif->idx);
+	if (!skb)
+		return -ENOMEM;
+
+	skb_put_u8(skb, SC23XX_POWER_SAVE_SCREEN_ON_OFF);
+	skb_put_u8(skb, off);
+
+	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+}
+
+/*
+ * Gives the firmware the station's IPv4 address, as the vendor driver does
+ * from its inetaddr notifier, so that it can answer or drop ARP traffic on
+ * its own while the host sleeps.
+ */
+int sc23xx_cmd_notify_ipv4(struct sc23xx_vif *vif, __be32 addr)
+{
+	struct sk_buff *skb;
+
+	skb = sc23xx_cmd_alloc_skb(CMD_NOTIFY_IP_ACQUIRED, sizeof(addr),
+				   vif->idx);
+	if (!skb)
+		return -ENOMEM;
+
+	skb_put_data(skb, &addr, sizeof(addr));
+
+	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+}
+
 int sc23xx_cmd_wakeup_fw(struct sc23xx_vif *vif)
 {
 	struct sk_buff *skb;
@@ -802,11 +840,19 @@ int sc23xx_cmd_mgmt_tx(struct sc23xx_vif *vif, struct cfg80211_mgmt_tx_params *p
 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
 }
 
-int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif)
+/*
+ * Programs the firmware multicast filter. With @suspended set, the IPv4 groups
+ * are left out: all-hosts membership queries and service discovery chatter
+ * would otherwise wake the host every few seconds. IPv6 groups stay, neighbour
+ * discovery and router advertisements depend on them. The firmware rejects an
+ * empty list, so the filter is left alone if nothing remains.
+ */
+int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif, bool suspended)
 {
 	struct net_device *ndev = vif->wdev.netdev;
 	struct netdev_hw_addr *ha;
 	struct sk_buff *skb;
+	u8 *count;
 
 	skb = sc23xx_cmd_alloc_skb(CMD_MULTICAST_FILTER,
 				   2 + ETH_ALEN * ndev->mc.count,
@@ -815,10 +861,27 @@ int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif)
 		return -ENOMEM;
 
 	skb_put_u8(skb, 1);
-	skb_put_u8(skb, ndev->mc.count);
+	count = skb_put(skb, 1);
+	*count = 0;
 
-	netdev_for_each_mc_addr(ha, ndev)
+	netif_addr_lock_bh(ndev);
+	netdev_for_each_mc_addr(ha, ndev) {
+		if (suspended && ether_addr_is_ipv4_mcast(ha->addr))
+			continue;
+		if (skb_tailroom(skb) < ETH_ALEN)
+			break;
 		skb_put_data(skb, ha->addr, ETH_ALEN);
+		(*count)++;
+	}
+	netif_addr_unlock_bh(ndev);
+
+	if (suspended && !*count) {
+		kfree_skb(skb);
+		return 0;
+	}
+
+	/* the list may be shorter than what the header was sized for */
+	((struct sc23xx_cmd_hdr *)skb->data)->len = cpu_to_le16(skb->len);
 
 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
 }

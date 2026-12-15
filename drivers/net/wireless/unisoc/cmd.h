@@ -14,7 +14,9 @@ int sc23xx_cmd_set_power_save(struct sc23xx_vif *vif, bool enabled);
 int sc23xx_cmd_get_station(struct sc23xx_vif *vif,
 			   struct sc23xx_cmd_get_station *sta);
 int sc23xx_cmd_set_suspend(struct sc23xx_vif *vif, bool suspend);
+int sc23xx_cmd_set_screen_off(struct sc23xx_vif *vif, bool off);
 int sc23xx_cmd_wakeup_fw(struct sc23xx_vif *vif);
+int sc23xx_cmd_notify_ipv4(struct sc23xx_vif *vif, __be32 addr);
 int sc23xx_cmd_connect(struct sc23xx_vif *vif, struct cfg80211_connect_params *sme);
 int sc23xx_cmd_disconnect(struct sc23xx_vif *vif, u16 reason_code);
 int sc23xx_cmd_add_key(struct sc23xx_vif *vif, u8 key_index, bool pairwise,
@@ -33,7 +35,7 @@ int sc23xx_cmd_set_rekey_data(struct sc23xx_vif *vif,
 			      struct cfg80211_gtk_rekey_data *data);
 int sc23xx_cmd_mgmt_tx(struct sc23xx_vif *vif, struct cfg80211_mgmt_tx_params *params,
 		       u64 *cookie);
-int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif);
+int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif, bool suspended);
 int sc23xx_cmd_set_mac_addr(struct sc23xx_vif *vif, const u8 *mac_addr);
 int sc23xx_cmd_addba_rsp(struct sc23xx_dev *sdev, struct sc23xx_sta *sta,
 			 u8 tid);

@@ -4,6 +4,7 @@
  */
 
 #include <linux/firmware.h>
+#include <linux/inetdevice.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/rtnetlink.h>
 
@@ -136,7 +137,20 @@ int sc23xx_set_suspend(struct sc23xx_dev *sdev, bool suspend)
 	for (i = 0; i < SC23XX_VIF_NUM; i++) {
 		vif = srcu_dereference(sdev->vif[i], &sdev->vif_srcu);
 		if (vif && test_bit(SC23XX_FLAG_OPENED, &vif->flags)) {
+			/*
+			 * No private-command path for SETSUSPENDMODE here:
+			 * report the screen off around system suspend instead.
+			 */
+			if (suspend) {
+				sc23xx_cmd_set_screen_off(vif, true);
+				if (sdev->max_mc_mac_addrs)
+					sc23xx_cmd_set_multicast(vif, true);
+			}
 			ret = sc23xx_cmd_set_suspend(vif, suspend);
+			if (!suspend || ret) {
+				sc23xx_cmd_set_screen_off(vif, false);
+				schedule_work(&vif->mc_work);
+			}
 			break;
 		}
 	}
@@ -259,6 +273,7 @@ static int sc23xx_del_virtual_intf(struct wiphy *wiphy, struct wireless_dev *wde
 	synchronize_srcu(&sdev->vif_srcu);
 
 	cancel_work_sync(&vif->mc_work);
+	cancel_work_sync(&vif->ip_work);
 
 	cfg80211_unregister_wdev(wdev);
 
@@ -759,6 +774,9 @@ int sc23xx_register_device(struct sc23xx_dev *sdev)
 		return PTR_ERR(vif);
 	}
 
+	sdev->inetaddr_nb.notifier_call = sc23xx_inetaddr_event;
+	register_inetaddr_notifier(&sdev->inetaddr_nb);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(sc23xx_register_device);
@@ -768,6 +786,8 @@ void sc23xx_unregister_device(struct sc23xx_dev *sdev)
 	struct sc23xx_vif *vif;
 	struct sc23xx_sta *sta;
 	int i, tid;
+
+	unregister_inetaddr_notifier(&sdev->inetaddr_nb);
 
 	rtnl_lock();
 	for (i = 0; i < SC23XX_VIF_NUM; i++) {

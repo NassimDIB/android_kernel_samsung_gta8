@@ -3,6 +3,8 @@
  * Copyright (C) 2025 Otto Pflüger
  */
 
+#include <linux/inetdevice.h>
+
 #include "cmd.h"
 #include "txrx.h"
 #include "vif.h"
@@ -124,9 +126,23 @@ static void sc23xx_multicast_work(struct work_struct *work)
 		return;
 	}
 
-	ret = sc23xx_cmd_set_multicast(vif);
+	ret = sc23xx_cmd_set_multicast(vif, false);
 	if (ret)
 		netdev_err(ndev, "failed to set multicast list\n");
+}
+
+static void sc23xx_ip_work(struct work_struct *work)
+{
+	struct sc23xx_vif *vif = container_of(work, struct sc23xx_vif, ip_work);
+	struct net_device *ndev = vif->wdev.netdev;
+	int ret;
+
+	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags))
+		return;
+
+	ret = sc23xx_cmd_notify_ipv4(vif, vif->ip_addr);
+	if (ret)
+		netdev_err(ndev, "failed to notify IPv4 address: %d\n", ret);
 }
 
 static void sc23xx_set_multicast(struct net_device *ndev)
@@ -191,6 +207,28 @@ static const struct net_device_ops sc23xx_netdev_ops = {
 	.ndo_set_rx_mode = sc23xx_set_multicast,
 };
 
+int sc23xx_inetaddr_event(struct notifier_block *nb, unsigned long event,
+			  void *ptr)
+{
+	struct sc23xx_dev *sdev = container_of(nb, struct sc23xx_dev,
+					       inetaddr_nb);
+	struct in_ifaddr *ifa = ptr;
+	struct net_device *ndev = ifa->ifa_dev->dev;
+	struct sc23xx_vif *vif;
+
+	if (event != NETDEV_UP || ndev->netdev_ops != &sc23xx_netdev_ops)
+		return NOTIFY_DONE;
+
+	vif = netdev_priv(ndev);
+	if (vif->sdev != sdev || vif->wdev.iftype != NL80211_IFTYPE_STATION)
+		return NOTIFY_DONE;
+
+	vif->ip_addr = ifa->ifa_address;
+	schedule_work(&vif->ip_work);
+
+	return NOTIFY_OK;
+}
+
 struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,
 				  enum nl80211_iftype iftype)
 {
@@ -209,6 +247,7 @@ struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,
 	vif->sdev = sdev;
 
 	INIT_WORK(&vif->mc_work, sc23xx_multicast_work);
+	INIT_WORK(&vif->ip_work, sc23xx_ip_work);
 
 	ret = sc23xx_iftype_to_mode(iftype, &vif->mode, &vif->idx);
 	if (ret)

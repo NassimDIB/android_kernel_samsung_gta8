@@ -46,6 +46,8 @@ struct sc23xx_vif {
 	struct mutex scan_lock;
 
 	struct work_struct mc_work;
+	struct work_struct ip_work;
+	__be32 ip_addr;
 
 	enum sc23xx_connect_state state;
 	u8 bssid[ETH_ALEN];
@@ -53,6 +55,8 @@ struct sc23xx_vif {
 
 struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,
 				  enum nl80211_iftype iftype);
+int sc23xx_inetaddr_event(struct notifier_block *nb, unsigned long event,
+			  void *ptr);
 int sc23xx_vif_reopen(struct sc23xx_vif *vif, enum nl80211_iftype iftype);
 void sc23xx_notify_scan_done(struct sc23xx_vif *vif, bool aborted);
 struct sc23xx_vif *sc23xx_get_vif(struct sc23xx_dev *sdev, int idx);
