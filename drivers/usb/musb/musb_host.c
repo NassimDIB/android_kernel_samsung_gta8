@@ -702,6 +702,14 @@ static void musb_ep_program(struct musb *musb, u8 epnum,
 		hw_ep->tx_channel = NULL;
 	}
 
+	/*
+	 * The SPRD DMA glue has no per-packet completion for isochronous
+	 * transfers (the vendor driver handles them in its own DMA
+	 * completion path); run them in PIO.
+	 */
+	if (musb_dma_sprd(musb) && qh->type == USB_ENDPOINT_XFER_ISOC)
+		use_dma = 0;
+
 	/* candidate for DMA? */
 	dma_controller = musb->dma_controller;
 	if (use_dma && is_dma_capable() && epnum && dma_controller) {
