@@ -689,7 +689,7 @@ source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 config GTA8_CAMPROBE
 	bool "Samsung gta8 camera sensor identification (bring-up diagnostic)"
-	depends on I2C && REGULATOR && COMMON_CLK && GPIOLIB && OF
+	depends on GTA8_BRINGUP && I2C && REGULATOR && COMMON_CLK && GPIOLIB && OF
 	help
 	  Powers each image sensor at boot, scans its I2C bus, logs the
 	  chip-ID registers and powers the sensor off again.

@@ -32,7 +32,7 @@ config GTA8_BRINGUP
 
 config GTA8_SLPDBG
 	bool "UMS512 sleep-condition register report"
-	depends on ARCH_SPRD && PM_SLEEP
+	depends on GTA8_BRINGUP && PM_SLEEP
 	help
 	  Read-only snapshot of the AP/AON/PMU registers that condition deep
 	  sleep, taken at the syscore stage of suspend and printed on resume.
