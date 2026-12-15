@@ -302,13 +302,6 @@
 		vbus-gpios = <&pmic_eic 0 GPIO_ACTIVE_HIGH>;
 	};
 
-	usb_otg_vbus: regulator-vbus {
-		compatible = "regulator-fixed";
-		regulator-name = "usb-otg-vbus";
-		regulator-min-microvolt = <5000000>;
-		regulator-max-microvolt = <5000000>;
-	};
-
 	sprd_marlin3: sprd-marlin3 {
 		compatible = "unisoc,marlin3lite_sdio";
 
@@ -485,7 +478,25 @@
 
 &usb {
 	status = "okay";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	vbus-supply = <&usb_otg_vbus>;
+};
+
+/* Battery charger; only its OTG boost output is driven for now */
+&i2c4 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	charger@3b {
+		compatible = "sgmicro,sgm4154x";
+		reg = <0x3b>;
+
+		usb_otg_vbus: otg-vbus {
+			regulator-name = "usb-otg-vbus";
+		};
+	};
 };
 
 /* Disable PMIC Type-C PD controller during bringup so it does not conflict with peripheral gadget mode */
