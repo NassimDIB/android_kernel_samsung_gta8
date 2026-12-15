@@ -607,7 +607,7 @@ static int ispltm_histo_config_gen(struct isp_ltm_ctx_desc *ctx,
 	}
 
 	if (!ctx->buf_info[idx]) {
-		pr_err("fail to ctx id %d, buf_id %d\n", ctx->ctx_id, ctx->buf_info[idx]);
+		pr_err("fail to ctx id %d, buf %p\n", ctx->ctx_id, ctx->buf_info[idx]);
 		return -1;
 	}
 

@@ -990,7 +990,7 @@ int dcam_path_fmcu_slw_queue_set(struct dcam_sw_context *sw_ctx)
 			slw.is_first_cycle = 0;
 		ret = hw->dcam_ioctl(hw, DCAM_HW_CFG_SLW_FMCU_CMDS, &slw);
 		if (ret)
-			pr_err("fail to prepare %d slw cmd\n", dcam_path_name_get(i));
+			pr_err("fail to prepare %s slw cmd\n", dcam_path_name_get(i));
 	}
 
 	return ret;

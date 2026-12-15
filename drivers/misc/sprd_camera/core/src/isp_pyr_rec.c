@@ -688,7 +688,7 @@ static int isppyrrec_pipe_proc(void *handle, void *param)
 	struct isp_hw_k_blk_func rec_share_func, rec_frame_func, rec_slice_func;
 
 	if (!handle || !param) {
-		pr_err("fail to get valid input ptr %d\n", handle);
+		pr_err("fail to get valid input ptr %p\n", handle);
 		return -EFAULT;
 	}
 
