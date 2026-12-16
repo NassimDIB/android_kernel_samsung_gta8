@@ -355,15 +355,6 @@
 	audio-mem-mgr {
 		sprd,ddr32-dma = <0x87500000 0x200000>;
 	};
-
-	bat: battery {
-		compatible = "simple-battery";
-		charge-full-design-microamp-hours = <7040000>;
-		charge-term-current-microamp = <150000>;
-		constant-charge-voltage-max-microvolt = <4350000>;
-		voltage-min-design-microvolt = <3400000>;
-		operating-range-celsius = <0 60>;
-	};
 };
 
 /* UART1 console */
@@ -474,6 +465,14 @@
 &hsphy {
 	status = "okay";
 	phy-supply = <&vddusb33>;
+	/*
+	 * Charger type detection, as in the device tree of the tablet running
+	 * its stock system: the VBUS event of the Type-C controller starts
+	 * the detection and records the charger type.
+	 */
+	extcon = <&pmic_typec>;
+	io-channels = <&pmic_adc 30>, <&pmic_adc 31>;
+	io-channel-names = "dp", "dm";
 };
 
 &usb {
@@ -482,7 +481,10 @@
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
 	extcon = <&pmic_typec>, <&pmic_typec>;
-	vbus-supply = <&usb_otg_vbus>;
+	usb-phy = <&hsphy>;
+	vbus-supply = <&vddvbus>;
+	use_pdhub_c2c;
+	use_second_charger_detct;
 };
 
 /* PMIC Type-C controller: reports what is attached, as in the vendor tree */
@@ -491,24 +493,66 @@
 	use_pdhub_c2c;
 };
 
-/* Battery charger; only its OTG boost output is driven for now */
+/*
+ * Battery chargers, as in the vendor tree: one of three chips is fitted
+ * depending on the build of the tablet, each node only answers if its chip
+ * is there.
+ */
 &i2c4 {
 	status = "okay";
 	clock-frequency = <400000>;
 
-	charger@3b {
-		compatible = "sgmicro,sgm4154x";
-		reg = <0x3b>;
+	bq25890_chg: ti_charger@6a {
+		compatible = "ti,bq25890_chg";
+		reg = <0x6a>;
+		phys = <&hsphy>;
+		monitored-battery = <&bat &bat1 &bat2>;
+		extcon = <&pmic_typec>, <&pmic_pd>;
+		pd-extcon-enable;
+		use-typec-extcon;
+		irq-gpio = <&ap_gpio 156 GPIO_ACTIVE_LOW>;
 
-		usb_otg_vbus: otg-vbus {
-			regulator-name = "usb-otg-vbus";
+		bq25890_otg_vbus: bq25890_otg_vbus {
+			regulator-name = "bq25890_otg_vbus";
 		};
 	};
-};
 
-/* Disable PMIC Type-C PD controller during bringup so it does not conflict with peripheral gadget mode */
-&pmic_typec_pd {
-	status = "disabled";
+	sgm4154x_chg: sgm_charger@3b {
+		compatible = "sgm,sgm4154x_chg";
+		reg = <0x3b>;
+		phys = <&hsphy>;
+		monitored-battery = <&bat &bat1 &bat2>;
+		/*
+		 * The vendor tree also lists <&pmic_pd> here. The driver only
+		 * takes the first extcon, and the second one would make this
+		 * charger wait for the PD controller, which waits for the VBUS
+		 * regulator of the charger manager, which waits for this
+		 * charger.
+		 */
+		extcon = <&pmic_typec>;
+		pd-extcon-enable;
+		use-typec-extcon;
+		irq-gpio = <&ap_gpio 156 GPIO_ACTIVE_LOW>;
+
+		sgm4154x_otg_vbus: sgm4154x_otg_vbus {
+			regulator-name = "sgm4154x_otg_vbus";
+		};
+	};
+
+	sy6970_chg: sy_charger@68 {
+		compatible = "sy,sy6970_chg";
+		reg = <0x68>;
+		phys = <&hsphy>;
+		monitored-battery = <&bat &bat1 &bat2>;
+		extcon = <&pmic_typec>, <&pmic_pd>;
+		pd-extcon-enable;
+		use-typec-extcon;
+		irq-gpio = <&ap_gpio 156 GPIO_ACTIVE_LOW>;
+
+		sy6970_otg_vbus: sy6970_otg_vbus {
+			regulator-name = "sy6970_otg_vbus";
+		};
+	};
 };
 
 &gpu {
@@ -613,23 +657,13 @@
 	status = "okay";
 };
 
-&sc2730_fgu {
-	status = "okay";
-	monitored-battery = <&bat>;
-	sprd,calib-resistance-micro-ohms = <10000>;
-};
-
 /*
- * Read-only diagnostic view of the fuel gauge (gta8_fgu_ro): it logs the
- * gauge and never writes to it. The node has no reg and no status on
- * purpose, so that it describes no register block of its own and is told
- * apart from fuel-gauge@c00 above.
+ * Batteries, charger manager, fuel gauge, fast charger and PD controller of
+ * the vendor charging chain. The read-only view of the fuel gauge
+ * (gta8_fgu_ro, compatible "gta8,sc2730-fgu-ro") has no node here: the
+ * vendor fuel gauge and the charger manager provide the power supplies.
  */
-&sc2730_pmic {
-	gta8-fgu-ro {
-		compatible = "gta8,sc2730-fgu-ro";
-	};
-};
+#include "ums512-samsung-gta8-battery.dtsi"
 
 /*
  * Audio: SC2730 codec (headphone, earpiece, analog mics) behind the VBC of

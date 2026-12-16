@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Samsung Galaxy Tab A8 (gta8) battery and charging description.
+ *
+ * Values are those of the vendor tree (Tab_A8/Tab_A8_battery.dtsi and
+ * ums512-1h10-overlay.dts of the 4.14 kernel), checked node by node against
+ * the device tree read from the tablet running its stock system.
+ */
+
+#include <dt-bindings/usb/pd.h>
+
+/ {
+	bat_id_via_adc: bat_id_via_adc {
+		compatible = "bat_id_via_adc";
+		io-channels = <&pmic_adc 3>;
+		io-channel-names = "customer_bat_id";
+	};
+
+	bat: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <6804000>;
+		charge-term-current-microamp = <64000>;
+		constant_charge_voltage_max_microvolt = <4380000>;
+		factory-internal-resistance-micro-ohms = <120000>;
+		voltage-min-design-microvolt = <3456000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 = <4354000 100>, <4293000 95>, <4236000 90>,
+					<4180000 85>, <4126000 80>, <4075000 75>,
+					<4027000 70>, <3985000 65>, <3942000 60>,
+					<3887000 55>, <3854000 50>, <3830000 45>,
+					<3811000 40>, <3796000 35>, <3782000 30>,
+					<3765000 25>, <3746000 20>, <3722000 15>,
+					<3693000 10>, <3681000 5>, <3400000 0>;
+		voltage-temp-table = <1092000 800>, <984000 850>, <878000 900>,
+					  <776000 950>, <679000 1000>, <591000 1050>,
+					  <511000 1100>, <441000 1150>, <379000 1200>,
+					  <325000 1250>, <278000 1300>, <238000 1350>,
+					  <204000 1400>, <175000 1450>, <150000 1500>,
+					  <129000 1550>, <112000 1600>, <97000 1650>,
+					  <84000 1700>, <73000 1750>, <63000 1800>,
+					  <55000 1850>;
+		capacity-temp-table = <45 99>, <25 100>, <10 100>, <0 98>, <(-10) 91>, <(-20) 75>;
+		resistance-temp-table = <45 88>, <25 100>, <10 156>, <0 541>, <(-10) 683>, <(-20) 756>;
+		charge-sdp-current-microamp = <540000 500000>;
+		charge-dcp-current-microamp = <2000000 1550000>;
+		charge-cdp-current-microamp = <1150000 1150000>;
+		charge-fchg-current-microamp = <2900000 1650000>;
+		charge-unknown-current-microamp = <500000 500000>;
+		charge-afc-current-microamp = <2900000 1650000>;
+	};
+
+	bat1: battery1 {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <6785000>;
+		charge-term-current-microamp = <64000>;
+		constant_charge_voltage_max_microvolt = <4380000>;
+		factory-internal-resistance-micro-ohms = <116000>;
+		voltage-min-design-microvolt = <3456000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 = <4357000 100>, <4297000 95>, <4239000 90>,
+					<4182000 85>, <4128000 80>, <4076000 75>,
+					<4028000 70>, <3985000 65>, <3944000 60>,
+					<3885000 55>, <3854000 50>, <3830000 45>,
+					<3811000 40>, <3796000 35>, <3783000 30>,
+					<3765000 25>, <3746000 20>, <3722000 15>,
+					<3693000 10>, <3680000 5>, <3400000 0>;
+		voltage-temp-table = <1109000 800>, <998000 850>, <889000 900>,
+					  <784000 950>, <685000 1000>, <595000 1050>,
+					  <514000 1100>, <442000 1150>, <379000 1200>,
+					  <325000 1250>, <270000 1300>, <238000 1350>,
+					  <204000 1400>, <175000 1450>, <151000 1500>,
+					  <130000 1550>, <112000 1600>, <97000 1650>,
+					  <84000 1700>, <73000 1750>, <64000 1800>,
+					  <55000 1850>;
+		capacity-temp-table = <45 99>, <25 100>, <10 100>, <0 98>, <(-10) 90>, <(-20) 73>;
+		resistance-temp-table = <45 67>, <25 100>, <10 371>, <0 609>, <(-10) 718>, <(-20) 794>;
+		charge-sdp-current-microamp = <540000 500000>;
+		charge-dcp-current-microamp = <2000000 1550000>;
+		charge-cdp-current-microamp = <1150000 1150000>;
+		charge-fchg-current-microamp = <2900000 1650000>;
+		charge-unknown-current-microamp = <500000 500000>;
+		charge-afc-current-microamp = <2900000 1650000>;
+	};
+
+	bat2: battery2 {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <6799000>;
+		charge-term-current-microamp = <64000>;
+		constant_charge_voltage_max_microvolt = <4380000>;
+		factory-internal-resistance-micro-ohms = <101000>;
+		voltage-min-design-microvolt = <3456000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 = <4350000 100>, <4293000 95>, <4236000 90>,
+					<4180000 85>, <4126000 80>, <4075000 75>,
+					<4027000 70>, <3984000 65>, <3941000 60>,
+					<3887000 55>, <3854000 50>, <3830000 45>,
+					<3810000 40>, <3795000 35>, <3781000 30>,
+					<3762000 25>, <3743000 20>, <3719000 15>,
+					<3691000 10>, <3680000 5>, <3400000 0>;
+		voltage-temp-table = <1109000 800>, <998000 850>, <889000 900>,
+					  <784000 950>, <685000 1000>, <595000 1050>,
+					  <514000 1100>, <442000 1150>, <379000 1200>,
+					  <325000 1250>, <270000 1300>, <238000 1350>,
+					  <204000 1400>, <175000 1450>, <151000 1500>,
+					  <130000 1550>, <112000 1600>, <97000 1650>,
+					  <84000 1700>, <73000 1750>, <64000 1800>,
+					  <55000 1850>;
+		capacity-temp-table = <45 99>, <25 100>, <10 100>, <0 99>, <(-10) 92>, <(-20) 80>;
+		resistance-temp-table = <45 87>, <25 100>, <10 249>, <0 857>, <(-10) 1184>, <(-20) 1311>;
+		charge-sdp-current-microamp = <540000 500000>;
+		charge-dcp-current-microamp = <2000000 1550000>;
+		charge-cdp-current-microamp = <1150000 1150000>;
+		charge-fchg-current-microamp = <2900000 1650000>;
+		charge-unknown-current-microamp = <500000 500000>;
+		charge-afc-current-microamp = <2900000 1650000>;
+	};
+
+	charger-manager {
+		compatible = "charger-manager";
+		cm-name = "battery";
+		cm-poll-mode = <2>;
+		cm-poll-interval = <15000>;
+		cm-battery-stat = <2>;
+
+		draw-vbus-gpio = <&ap_gpio 137 GPIO_ACTIVE_LOW>;
+		io-channels = <&pmic_adc 6>;
+		io-channel-names = "customer_usb_ntc";
+		cm-fast-chargers = "sc2730_fast_charger";
+		cm-fast-charge-voltage-max = <10500000>;
+		cm-fast-charge-voltage-drop = <700000>;
+		cm-fullbatt-vchkdrop-ms = <30000>;
+		cm-fullbatt-vchkdrop-volt = <55000>;
+		cm-fullbatt-voltage = <4375000>;
+		cm-first-fullbatt-current = <350000>;
+		cm-fullbatt-current = <250000>;
+		cm-fullbatt-capacity = <100>;
+
+		cm-num-power-supplys = <3>;
+		cm-chargers = "fan54015_charger";
+		cm-power-supplys = "bq25890_charger", "sgm4154x_charger", "sy6970_charger";
+		cm-fuel-gauge = "sc27xx-fgu";
+
+		/* in deci centigrade */
+		cm-battery-cold = <0>;
+		cm-battery-cold-in-minus;
+		cm-battery-hot = <500>;
+		cm-battery-temp-diff = <30>;
+
+		/* Allow charging for 6hr */
+		cm-charging-max = <21600000>;
+		/* recovery charging after stop charging 45min */
+		cm-discharging-max = <2700000>;
+
+		/* the interval to feed charger watchdog */
+		cm-wdt-interval = <60>;
+
+		/* drop voltage in microVolts to allow shutdown */
+		cm-shutdown-voltage = <3100000>;
+
+		/* when 99% of the time is exceeded, it will be forced to 100% */
+		cm-tickle-time-out = <1500>;
+
+		/* how much time to allow capacity change */
+		cm-one-cap-time = <30>;
+		/* when the safe charging voltage is exceeded, stop charging */
+		cm-charge-voltage-max = <6500000>;
+		/* drop voltage in microVolts to restart charging */
+		cm-charge-voltage-drop = <700000>;
+		/* when the safe charging voltage is exceeded, stop charging */
+		cm-afc-charge-voltage-max = <10000000>;
+		/* drop voltage in microVolts to restart charging */
+		cm-afc-charge-voltage-drop = <700000>;
+		cm-dcp-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-dcp-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-dcp-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-sdp-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 540000 4380000>, <1450 1420 540000 4380000>, <1500 1470 540000 4208000>;
+		cm-sdp-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 540000 4380000>, <1450 1420 540000 4380000>, <1500 1470 540000 4208000>;
+		cm-sdp-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 540000 4380000>, <1450 1420 540000 4380000>, <1500 1470 540000 4208000>;
+		cm-cdp-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 1500000 4380000>, <1500 1470 1500000 4208000>;
+		cm-cdp-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 1500000 4380000>, <1500 1470 1500000 4208000>;
+		cm-cdp-jeita-temp-table-2= <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 1500000 4380000>, <1500 1470 1500000 4208000>;
+		cm-unknown-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 540000 4380000>, <1450 1420 540000 4380000>, <1500 1470 540000 4208000>;
+		cm-unknown-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 540000 4380000>, <1450 1420 540000 4380000>, <1500 1470 540000 4208000>;
+		cm-unknown-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 540000 4380000>, <1450 1420 540000 4380000>, <1500 1470 540000 4208000>;
+		cm-fchg-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2900000 4380000>, <1500 1470 2900000 4208000>;
+		cm-fchg-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2900000 4380000>, <1500 1470 2900000 4208000>;
+		cm-fchg-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2900000 4380000>, <1500 1470 2900000 4208000>;
+		cm-flash-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-flash-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-flash-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-wl-bpp-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1000000 4380000>, <1450 1420 1000000 4380000>, <1500 1470 1000000 4208000>;
+		cm-wl-bpp-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1000000 4380000>, <1450 1420 1000000 4380000>, <1500 1470 1000000 4208000>;
+		cm-wl-bpp-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1000000 4380000>, <1450 1420 1000000 4380000>, <1500 1470 1000000 4208000>;
+		cm-wl-epp-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-wl-epp-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-wl-epp-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2000000 4380000>, <1500 1470 2000000 4208000>;
+		cm-afc-jeita-temp-table = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2900000 4380000>, <1500 1470 2900000 4208000>;
+		cm-afc-jeita-temp-table-1 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2900000 4380000>, <1500 1470 2900000 4208000>;
+		cm-afc-jeita-temp-table-2 = <1000 1030 0 4200000>, <1050 1080 540000 4208000>,
+			<1120 1150 1500000 4380000>, <1450 1420 2900000 4380000>, <1500 1470 2900000 4208000>;
+
+		/* bat: ATL, bat1: SCUD */
+		monitored-battery = <&bat &bat1 &bat2>;
+		ss-batt-aging-enable;
+		ss-cv-ranges = <0 199 4380000
+				200 249 4360000
+				250 299 4340000
+				300 1000 4320000
+				1001 9999 4270000>;
+
+		cm-cap-remap-table = <1 2 3>, <2 3 2>, <98 99 2>, <99 100 3>;
+
+		/*
+		 * Keep this node before regulator@0: the charger manager
+		 * compares the regulator-name of each child without checking
+		 * that it has one, and only a child seen after this one
+		 * inherits a name to compare.
+		 */
+		vddvbus: cm_otg_vbus {
+			regulator-name = "vddvbus";
+		};
+
+		regulator@0 {
+			cm-regulator-name = "vddgen0";
+			cable@0 {
+				cm-cable-name = "USB";
+				extcon = <&pmic_typec>;
+			};
+		};
+	};
+};
+
+&pmic_fchg {
+	sprd,input-voltage-microvolt = <5000000>;
+	sprd,pd-fixed-max-microwatt = <15000000>;
+	phys = <&hsphy>;
+	status = "okay";
+};
+
+&pmic_pd {
+	status = "okay";
+	vbus-supply = <&vddvbus>;
+
+	usb_con: connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+		data-role = "dual";
+		power-role = "dual";
+		try-power-role = "sink";
+		source-pdos = <PDO_FIXED(5000, 400, PDO_FIXED_USB_COMM | PDO_FIXED_DUAL_ROLE)>;
+		sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_USB_COMM)>;
+		op-sink-microwatt = <10000000>;
+	};
+};
+
+&pmic_fgu {
+	status = "okay";
+	monitored-battery = <&bat &bat1 &bat2>;
+	sprd,calib-resistance-real = <10000>;
+	sprd,calib-resistance-spec = <20000>;
+	first-calib-voltage = <3568000>;
+	first-calib-capacity = <50>;
+	fgu-capacity-track;
+	fullbatt-track-end-vol = <4345>;
+	/* 130 in the vendor sources, 125 in the stock device tree blobs */
+	fullbatt-track-end-cur = <125>;
+	phys = <&hsphy>;
+	sprd,comp-resistance-mohm = <26>;
+	sprd,comp-resistance-mohm1 = <12>;
+	sprd,comp-resistance-mohm2 = <16>;
+};
