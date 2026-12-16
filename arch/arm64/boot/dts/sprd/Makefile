@@ -6,3 +6,6 @@ dtb-$(CONFIG_ARCH_SPRD) += sc9836-openphone.dtb 	\
 			ums512-rg-rotate.dtb		\
 			ums512-samsung-gta8.dtb		\
 			ums9620-2h10.dtb
+
+# The vendor bootloader applies a device tree overlay to this board.
+DTC_FLAGS_ums512-samsung-gta8 := -@
