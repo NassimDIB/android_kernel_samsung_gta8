@@ -6,12 +6,26 @@
  */
 
 #include <linux/delay.h>
+#include <linux/iio/consumer.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/usb/otg.h>
+#include <linux/usb/phy.h>
+
+/*
+ * USB charger detection (BC1.2 result of the PMIC and second detection on
+ * DP/DM), taken from the vendor phy-sprd-sharkl5 driver. It needs the legacy
+ * usb_phy interface, which the charger drivers use.
+ */
+#if IS_ENABLED(CONFIG_USB_PHY) && IS_REACHABLE(CONFIG_IIO)
+#define SPRD_HSPHY_CHARGER_DETECT
+#include <linux/power/sc2730-usb-charger.h>
+#endif
 
 /* otg_test_reg */
 #define BIT_AON_USB2_PHY_IDDIG		BIT(3)
@@ -72,6 +86,14 @@ struct sprd_hsphy {
 	struct regmap *aon_apb;
 	struct regmap *ana_regs;
 	const struct sprd_hsphy_data *data;
+
+	/* charger detection, ums512 only */
+	struct usb_phy usb_phy;
+	struct regmap *pmic;
+	struct iio_channel *dp;
+	struct iio_channel *dm;
+	struct work_struct vbus_work;
+	bool vbus_present;
 };
 
 static int sprd_hsphy_init(struct phy *phy)
@@ -222,11 +244,244 @@ static const struct phy_ops sprd_hsphy_ops = {
 	.owner = THIS_MODULE,
 };
 
+#ifdef SPRD_HSPHY_CHARGER_DETECT
+
+#define SC2730_CHARGE_DET_FGU_CTRL      0x3A0
+#define SC2730_ADC_OFFSET               0x1800
+#define BIT_DP_DM_AUX_EN                BIT(1)
+#define BIT_DP_DM_BC_ENB                BIT(0)
+#define VOLT_LO_LIMIT                   1200
+#define VOLT_HI_LIMIT                   600
+
+/*
+ * The VBUS-valid bits the vendor notifier also drives are left to the
+ * generic phy callbacks above.
+ */
+static int sprd_hsphy_vbus_notify(struct notifier_block *nb,
+				  unsigned long event, void *data)
+{
+	struct usb_phy *usb_phy = container_of(nb, struct usb_phy, vbus_nb);
+	struct sprd_hsphy *phy = container_of(usb_phy, struct sprd_hsphy, usb_phy);
+
+	/*
+	 * usb_phy_set_charger_state() runs the charger detection, which
+	 * sleeps for up to two seconds. This notifier is called from the
+	 * Type-C interrupt handler, itself nested in the PMIC interrupt
+	 * thread: detecting here would hold back every other PMIC interrupt,
+	 * the ones of the PD controller included. The vendor kernel does not
+	 * detect in this path either.
+	 */
+	phy->vbus_present = event;
+	schedule_work(&phy->vbus_work);
+
+	return 0;
+}
+
+static void sprd_hsphy_vbus_work(struct work_struct *work)
+{
+	struct sprd_hsphy *phy = container_of(work, struct sprd_hsphy, vbus_work);
+
+	usb_phy_set_charger_state(&phy->usb_phy, phy->vbus_present ?
+				  USB_CHARGER_PRESENT : USB_CHARGER_ABSENT);
+}
+
+static enum usb_charger_type sprd_hsphy_charger_detect(struct usb_phy *x)
+{
+	struct sprd_hsphy *phy = container_of(x, struct sprd_hsphy, usb_phy);
+
+	return sc27xx_charger_detect(phy->pmic);
+}
+
+static void sprd_hsphy_dpdm_switch_to_phy(struct usb_phy *x, bool enable)
+{
+	struct sprd_hsphy *phy = container_of(x, struct sprd_hsphy, usb_phy);
+
+	sc27xx_dpdm_switch_to_phy(phy->pmic, enable);
+}
+
+static int sc2730_voltage_cali(int voltage)
+{
+	return voltage*3/2;
+}
+
+static enum usb_charger_type sprd_hsphy_retry_charger_detect(struct usb_phy *x)
+{
+	struct sprd_hsphy *phy = container_of(x, struct sprd_hsphy, usb_phy);
+	enum usb_charger_type type = UNKNOWN_TYPE;
+	int dm_voltage = 0, dp_voltage = 0;
+	int cnt = 20;
+
+	if (!phy->dm || !phy->dp) {
+		dev_info(x->dev, "iio resource is not ready, try again\n");
+		phy->dp = devm_iio_channel_get(x->dev, "dp");
+		phy->dm = devm_iio_channel_get(x->dev, "dm");
+		if (IS_ERR(phy->dp))
+			phy->dp = NULL;
+		if (IS_ERR(phy->dm))
+			phy->dm = NULL;
+		if (!phy->dm || !phy->dp) {
+			dev_err(x->dev, "phy->dp:%p, phy->dm:%p\n", phy->dp, phy->dm);
+			return UNKNOWN_TYPE;
+		}
+	}
+
+	regmap_update_bits(phy->pmic,
+		SC2730_ADC_OFFSET | SC2730_CHARGE_DET_FGU_CTRL,
+		BIT_DP_DM_AUX_EN | BIT_DP_DM_BC_ENB,
+		BIT_DP_DM_AUX_EN);
+
+	msleep(300);
+	iio_read_channel_processed(phy->dp, &dp_voltage);
+	dp_voltage = sc2730_voltage_cali(dp_voltage);
+	pr_err("[%s]: dp_voltage = %d\n", __func__, dp_voltage);
+
+	if (dp_voltage > VOLT_LO_LIMIT) {
+		do {
+			iio_read_channel_processed(phy->dm, &dm_voltage);
+			dm_voltage = sc2730_voltage_cali(dm_voltage);
+			pr_err("[%s]: dm_voltage = %d, cnt = %d\n", __func__, dm_voltage, cnt);
+
+			if (dm_voltage > VOLT_LO_LIMIT) {
+				type = DCP_TYPE;
+				break;
+			}
+			msleep(100);
+			cnt--;
+			iio_read_channel_processed(phy->dp, &dp_voltage);
+			dp_voltage = sc2730_voltage_cali(dp_voltage);
+			pr_err("[%s]: dp_voltage = %d, cnt = %d\n", __func__, dp_voltage, cnt);
+
+			if (dp_voltage  < VOLT_HI_LIMIT) {
+				type = SDP_TYPE;
+				break;
+			}
+		} while ((x->chg_state == USB_CHARGER_PRESENT) && cnt > 0);
+	}
+
+	if ((x->chg_state == USB_CHARGER_PRESENT) && (type == UNKNOWN_TYPE)) {
+		type = FLOAT_TYPE;
+	}
+
+	regmap_update_bits(phy->pmic,
+		SC2730_ADC_OFFSET | SC2730_CHARGE_DET_FGU_CTRL,
+		BIT_DP_DM_AUX_EN | BIT_DP_DM_BC_ENB, 0);
+
+	dev_dbg(x->dev, "correct type is %x\n", type);
+	if (type != UNKNOWN_TYPE) {
+		x->chg_type = type;
+		schedule_work(&x->chg_work);
+	}
+	return type;
+}
+
+static void sprd_hsphy_usb_phy_remove(void *data)
+{
+	struct sprd_hsphy *phy = container_of(data, struct sprd_hsphy, usb_phy);
+
+	usb_remove_phy(data);
+	cancel_work_sync(&phy->vbus_work);
+}
+
+/*
+ * Register the usb_phy carrying the charger detection. The PMIC regmap is
+ * found the way the vendor driver finds it; without the PMIC syscon node
+ * there is no charger detection and only the generic phy is provided.
+ */
+static int sprd_hsphy_usb_phy_add(struct sprd_hsphy *phy)
+{
+	struct device_node *regmap_np;
+	struct platform_device *regmap_pdev;
+	struct device *dev = phy->dev;
+	struct usb_otg *otg;
+	int ret;
+
+	if (!of_device_is_compatible(dev->of_node, "sprd,ums512-hsphy"))
+		return 0;
+
+	regmap_np = of_find_compatible_node(NULL, NULL, "sprd,sc27xx-syscon");
+	if (!regmap_np) {
+		dev_dbg(dev, "unable to get syscon node\n");
+		return 0;
+	}
+
+	regmap_pdev = of_find_device_by_node(regmap_np);
+	of_node_put(regmap_np);
+	if (!regmap_pdev)
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "unable to get syscon platform device\n");
+
+	phy->pmic = dev_get_regmap(regmap_pdev->dev.parent, NULL);
+	put_device(&regmap_pdev->dev);
+	if (!phy->pmic)
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "unable to get pmic regmap device\n");
+
+	otg = devm_kzalloc(dev, sizeof(*otg), GFP_KERNEL);
+	if (!otg) {
+		phy->pmic = NULL;
+		return -ENOMEM;
+	}
+
+	phy->dp = devm_iio_channel_get(dev, "dp");
+	phy->dm = devm_iio_channel_get(dev, "dm");
+	if (IS_ERR(phy->dp)) {
+		phy->dp = NULL;
+		dev_warn(dev, "failed to get dp or dm channel\n");
+	}
+	if (IS_ERR(phy->dm)) {
+		phy->dm = NULL;
+		dev_warn(dev, "failed to get dp or dm channel\n");
+	}
+
+	phy->usb_phy.dev = dev;
+	phy->usb_phy.label = "sprd-hsphy";
+	phy->usb_phy.otg = otg;
+	phy->usb_phy.type = USB_PHY_TYPE_USB2;
+	INIT_WORK(&phy->vbus_work, sprd_hsphy_vbus_work);
+	phy->usb_phy.vbus_nb.notifier_call = sprd_hsphy_vbus_notify;
+	phy->usb_phy.charger_detect = sprd_hsphy_charger_detect;
+	phy->usb_phy.dpdm_switch_to_phy = sprd_hsphy_dpdm_switch_to_phy;
+	phy->usb_phy.retry_charger_detect = sprd_hsphy_retry_charger_detect;
+	otg->usb_phy = &phy->usb_phy;
+
+	ret = usb_add_phy_dev(&phy->usb_phy);
+	if (ret) {
+		phy->pmic = NULL;
+		return dev_err_probe(dev, ret, "fail to add phy\n");
+	}
+
+	return devm_add_action_or_reset(dev, sprd_hsphy_usb_phy_remove,
+					&phy->usb_phy);
+}
+
+static void sprd_hsphy_usb_phy_start(struct sprd_hsphy *phy)
+{
+	if (!phy->pmic)
+		return;
+
+	if (extcon_get_state(phy->usb_phy.edev, EXTCON_USB) > 0)
+		usb_phy_set_charger_state(&phy->usb_phy, USB_CHARGER_PRESENT);
+}
+
+#else
+
+static inline int sprd_hsphy_usb_phy_add(struct sprd_hsphy *phy)
+{
+	return 0;
+}
+
+static inline void sprd_hsphy_usb_phy_start(struct sprd_hsphy *phy)
+{
+}
+
+#endif
+
 static int sprd_hsphy_probe(struct platform_device *pdev)
 {
 	struct sprd_hsphy *hsphy;
 	struct phy_provider *provider;
 	struct phy *phy;
+	int ret;
 
 	hsphy = devm_kzalloc(&pdev->dev, sizeof(*hsphy), GFP_KERNEL);
 	if (!hsphy)
@@ -249,6 +504,10 @@ static int sprd_hsphy_probe(struct platform_device *pdev)
 		return dev_err_probe(hsphy->dev, PTR_ERR(hsphy->ana_regs),
 				     "failed to get ANLG_PHY_G2 syscon\n");
 
+	ret = sprd_hsphy_usb_phy_add(hsphy);
+	if (ret)
+		return ret;
+
 	phy = devm_phy_create(hsphy->dev, NULL, &sprd_hsphy_ops);
 	if (IS_ERR(phy))
 		return dev_err_probe(hsphy->dev, PTR_ERR(phy),
@@ -261,6 +520,8 @@ static int sprd_hsphy_probe(struct platform_device *pdev)
 	if (IS_ERR(provider))
 		return dev_err_probe(hsphy->dev, PTR_ERR(provider),
 				     "failed to register phy provider\n");
+
+	sprd_hsphy_usb_phy_start(hsphy);
 
 	return 0;
 }

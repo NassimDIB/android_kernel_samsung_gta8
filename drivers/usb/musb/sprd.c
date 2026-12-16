@@ -12,7 +12,11 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/extcon.h>
+#include <linux/mutex.h>
+#include <linux/spinlock.h>
+#include <linux/usb/phy.h>
 #include <linux/usb/role.h>
+#include <linux/usb/sc27xx_typec.h>
 #include "musb_core.h"
 #include "sprd_dma.h"
 
@@ -29,7 +33,20 @@ struct sprd_glue {
 	struct extcon_dev *edev;
 	struct notifier_block extcon_nb;
 	struct work_struct extcon_work;
+
+	/*
+	 * Charger detection of the vendor glue. All of it is unused unless
+	 * the node has a "usb-phy".
+	 */
+	struct usb_phy *xceiv;
+	struct mutex cable_lock;
+	spinlock_t lock;
+	bool retry_charger_detect;
+	bool charging_mode;
+	bool use_pdhub_c2c;
 };
+
+static int boot_charging;
 
 static int sprd_otg_switch_set(struct sprd_glue *glue, enum usb_role role)
 {
@@ -130,9 +147,189 @@ static int sprd_otg_switch_set(struct sprd_glue *glue, enum usb_role role)
 	return 0;
 }
 
+static enum usb_charger_type
+musb_sprd_retry_charger_detect(struct sprd_glue *glue)
+{
+	enum usb_charger_type type = UNKNOWN_TYPE;
+	struct usb_phy *usb_phy = glue->xceiv;
+	struct musb *musb = glue->musb;
+	unsigned long flags = 0;
+	u8 pwr;
+
+	dev_info(glue->dev, "%s enter\n", __func__);
+	spin_lock_irqsave(&glue->lock, flags);
+	glue->retry_charger_detect = true;
+	spin_unlock_irqrestore(&glue->lock, flags);
+	if (!clk_prepare_enable(glue->clk)) {
+		/* the vendor glue powers the phy with usb_phy_init() here */
+		phy_power_on(glue->phy);
+		musb_writeb(musb->mregs, MUSB_INTRUSBE, 0);
+		musb_writeb(musb->mregs, MUSB_INTRTXE, 0);
+		musb_writeb(musb->mregs, MUSB_INTRRXE, 0);
+		pwr = musb_readb(musb->mregs, MUSB_POWER);
+		pwr |= MUSB_POWER_SOFTCONN;
+		musb_writeb(musb->mregs, MUSB_POWER, pwr);
+
+		type = usb_phy->retry_charger_detect(glue->xceiv);
+
+		pwr = musb_readb(musb->mregs, MUSB_POWER);
+		pwr &= ~MUSB_POWER_SOFTCONN;
+		musb_writeb(musb->mregs, MUSB_POWER, pwr);
+		/*  flush pending interrupts */
+		spin_lock_irqsave(&glue->lock, flags);
+		glue->retry_charger_detect = false;
+		spin_unlock_irqrestore(&glue->lock, flags);
+		musb_readb(musb->mregs, MUSB_INTRUSB);
+		musb_readw(musb->mregs, MUSB_INTRTXE);
+		/* and usb_phy_shutdown() here */
+		phy_power_off(glue->phy);
+		clk_disable_unprepare(glue->clk);
+	}
+	return type;
+}
+
+static bool musb_sprd_is_connect_host(struct sprd_glue *glue)
+{
+	struct usb_phy *usb_phy = glue->xceiv;
+	enum usb_charger_type type = usb_phy->charger_detect(usb_phy);
+
+	dev_info(glue->dev, "%s type = %d\n", __func__, type);
+	if ((type == UNKNOWN_TYPE) &&
+		 usb_phy->retry_charger_detect) {
+		if (extcon_get_state(glue->edev, EXTCON_USB) > 0) {
+			dev_info(glue->dev,
+			 "%s, start unisoc second charger detect\n",
+			 __func__);
+			type = musb_sprd_retry_charger_detect(glue);
+		}
+	}
+	if (type == SDP_TYPE || type == CDP_TYPE)
+		return true;
+
+	return false;
+}
+
+#ifndef MODULE
+static __init int musb_sprd_charger_mode(char *str)
+{
+	if (strcmp(str, "charger"))
+		boot_charging = 0;
+	else
+		boot_charging = 1;
+
+	return 0;
+}
+__setup("androidboot.mode=", musb_sprd_charger_mode);
+#endif
+
+static void sprd_musb_switch_dpdm_to_usb(struct sprd_glue *glue, bool enable)
+{
+	struct usb_phy *usb_phy = glue->xceiv;
+
+	if (usb_phy->dpdm_switch_to_phy)
+		usb_phy->dpdm_switch_to_phy(usb_phy, enable);
+}
+
+/*
+ * Cable handling of the vendor glue's work, around the role switching of
+ * this glue: a cable in device role only gets the controller when the
+ * charger detection finds a host on the other end (SDP or CDP), otherwise
+ * the port stays off and only charges.
+ */
+static int sprd_musb_cable_set(struct sprd_glue *glue, enum usb_role role)
+{
+	struct usb_phy *usb_phy = glue->xceiv;
+	enum usb_role old_role;
+	unsigned long flags;
+	bool charging;
+	int ret = 0;
+
+	if (!usb_phy)
+		return sprd_otg_switch_set(glue, role);
+
+	mutex_lock(&glue->cable_lock);
+
+	if (role == glue->role && role != USB_ROLE_NONE)
+		goto out;
+
+	switch (role) {
+	case USB_ROLE_HOST:
+		usb_phy_set_event(usb_phy, USB_EVENT_ID);
+		break;
+	case USB_ROLE_DEVICE:
+		usb_phy_set_event(usb_phy, USB_EVENT_VBUS);
+		break;
+	default:
+		usb_phy_set_event(usb_phy, USB_EVENT_NONE);
+		break;
+	}
+
+	old_role = glue->role;
+	if (old_role != USB_ROLE_NONE) {
+		/* disconnect of the running role */
+		if (glue->use_pdhub_c2c && old_role == USB_ROLE_HOST)
+			usb_phy->chg_type = UNKNOWN_TYPE;
+
+		ret = sprd_otg_switch_set(glue, USB_ROLE_NONE);
+		if (ret)
+			goto out;
+
+		if (glue->use_pdhub_c2c && !sc27xx_get_dr_swap_flag())
+			sprd_musb_switch_dpdm_to_usb(glue, 0);
+	}
+
+	if (role == USB_ROLE_NONE) {
+		spin_lock_irqsave(&glue->lock, flags);
+		glue->charging_mode = false;
+		spin_unlock_irqrestore(&glue->lock, flags);
+		goto out;
+	}
+
+	if (glue->charging_mode) {
+		if (role == USB_ROLE_DEVICE)
+			goto out;
+
+		spin_lock_irqsave(&glue->lock, flags);
+		glue->charging_mode = false;
+		spin_unlock_irqrestore(&glue->lock, flags);
+	}
+
+	/*
+	 * If the charger type is not SDP or CDP type, it does
+	 * not need to resume the device, just charging.
+	 */
+	if (glue->use_pdhub_c2c)
+		charging = (role == USB_ROLE_DEVICE &&
+			    !sc27xx_get_dr_swap_flag() &&
+			    !musb_sprd_is_connect_host(glue)) || boot_charging;
+	else
+		charging = (role == USB_ROLE_DEVICE &&
+			    !musb_sprd_is_connect_host(glue)) || boot_charging;
+
+	if (charging) {
+		spin_lock_irqsave(&glue->lock, flags);
+		glue->charging_mode = true;
+		spin_unlock_irqrestore(&glue->lock, flags);
+
+		dev_info(glue->dev,
+			 "Don't need resume musb device in charging mode!\n");
+		goto out;
+	}
+
+	if (glue->use_pdhub_c2c)
+		sprd_musb_switch_dpdm_to_usb(glue, 1);
+
+	ret = sprd_otg_switch_set(glue, role);
+
+out:
+	mutex_unlock(&glue->cable_lock);
+
+	return ret;
+}
+
 static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
 {
-	return sprd_otg_switch_set(usb_role_switch_get_drvdata(sw), role);
+	return sprd_musb_cable_set(usb_role_switch_get_drvdata(sw), role);
 }
 
 static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
@@ -204,7 +401,34 @@ static irqreturn_t sprd_musb_interrupt(int irq, void *__hci)
 	unsigned long flags;
 	irqreturn_t retval = IRQ_NONE;
 	struct musb *musb = __hci;
+	struct sprd_glue *glue = dev_get_drvdata(musb->controller->parent);
 	u32 int_dma;
+	u8 mask8;
+
+	/* In order to implement 2nd charger detection
+	 * initialize musb controller, so musb IRQ may
+	 * happen during 2nd charger detection flow.
+	 * In this case: USB handler clear IRQ & SOFT_CONN.
+	 */
+	if (glue->xceiv) {
+		spin_lock(&glue->lock);
+		if (glue->retry_charger_detect) {
+			spin_unlock(&glue->lock);
+			mask8 = musb_readb(musb->mregs, MUSB_POWER);
+			mask8 &= ~MUSB_POWER_SOFTCONN;
+			musb_writeb(musb->mregs, MUSB_POWER, mask8);
+			dev_err(musb->controller,
+				"interrupt status: 0x%x 0x%x - 0x%x 0x%x - 0x%x 0%x\n",
+				 musb_readb(musb->mregs, MUSB_INTRUSBE),
+				 musb_readb(musb->mregs, MUSB_INTRUSB),
+				 musb_readw(musb->mregs, MUSB_INTRTXE),
+				 musb_readw(musb->mregs, MUSB_INTRTX),
+				 musb_readw(musb->mregs, MUSB_INTRRXE),
+				 musb_readw(musb->mregs, MUSB_INTRRX));
+			return retval;
+		}
+		spin_unlock(&glue->lock);
+	}
 
 	spin_lock_irqsave(&musb->lock, flags);
 	musb->int_usb = musb_readb(musb->mregs, MUSB_INTRUSB);
@@ -244,6 +468,11 @@ static int sprd_musb_set_mode(struct musb *musb, u8 mode)
 		    usb_get_role_switch_default_mode(glue->dev) ==
 		    USB_DR_MODE_PERIPHERAL)
 			new_role = USB_ROLE_DEVICE;
+		/* cable present at boot: same path as a later plug */
+		if (glue->xceiv) {
+			sprd_musb_cable_set(glue, new_role);
+			return 0;
+		}
 		break;
 	default:
 		dev_err(glue->dev, "Invalid mode request\n");
@@ -401,6 +630,20 @@ static int sprd_musb_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(glue->phy),
 			"failed to get phy\n");
 	}
+
+	/*
+	 * Optional usb_phy doing the charger detection ("usb-phy" as in the
+	 * vendor device tree). Without it nothing of the detection runs.
+	 */
+	spin_lock_init(&glue->lock);
+	mutex_init(&glue->cable_lock);
+	if (of_property_present(np, "usb-phy")) {
+		glue->xceiv = devm_usb_get_phy_by_phandle(dev, "usb-phy", 0);
+		if (IS_ERR(glue->xceiv))
+			return dev_err_probe(dev, PTR_ERR(glue->xceiv),
+					     "Error getting usb-phy\n");
+	}
+	glue->use_pdhub_c2c = of_property_read_bool(np, "use_pdhub_c2c");
 
 	/*
 	 * Optional VBUS supply for host mode. On boards with a TCPM the PD
