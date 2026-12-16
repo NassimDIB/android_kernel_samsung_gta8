@@ -18,6 +18,9 @@
 #include <linux/mutex.h>
 #include <linux/power_supply.h>
 #include <linux/proc_fs.h>
+#if IS_REACHABLE(CONFIG_CHARGER_MANAGER)
+#include <linux/power/charger-manager.h>
+#endif
 #include <linux/property.h>
 #include <linux/sched/clock.h>
 #include <linux/seq_file.h>
@@ -31,6 +34,7 @@
 #include <linux/usb/pd_ext_sdb.h>
 #include <linux/usb/pd_vdo.h>
 #include <linux/usb/role.h>
+#include <linux/usb/sprd_tcpm.h>
 #include <linux/usb/tcpm.h>
 #include <linux/usb/typec_altmode.h>
 
@@ -576,6 +580,11 @@ struct tcpm_port {
 
 	unsigned int operating_snk_mw;
 	bool update_sink_caps;
+
+	/* Sink capabilities of the firmware node, put back when VBUS comes */
+	u32 snk_default_pdo[PDO_MAX_OBJECTS];
+	unsigned int nr_snk_default_pdo;
+	unsigned int operating_snk_default_mw;
 
 	/* Requested current / voltage to the port partner */
 	u32 req_current_limit;
@@ -2043,11 +2052,22 @@ static void svdm_consume_identity(struct tcpm_port *port, const u32 *p, int cnt)
 {
 	u32 vdo = p[VDO_INDEX_IDH];
 	u32 product = p[VDO_INDEX_PRODUCT];
+	u32 __maybe_unused product_type = 0;
 
 	if (cnt <= VDO_INDEX_PRODUCT)
 		return;
 
 	memset(&port->mode_data, 0, sizeof(port->mode_data));
+
+#if IS_REACHABLE(CONFIG_CHARGER_MANAGER)
+	product_type = PD_IDH_PTYPE(vdo);
+	tcpm_log(port, "product_type %d", product_type);
+	if (product_type == IDH_PTYPE_HUB || product_type == IDH_PTYPE_AMA) {
+		tcpm_log(port, "product_type IDH_PTYPE_HUB or IDH_PTYPE_AMA");
+		cm_check_pd_port_partner(true);
+		tcpm_log(port, "product_type IDH_PTYPE_HUB or IDH_PTYPE_AMA done");
+	}
+#endif
 
 	port->partner_ident.id_header = vdo;
 	port->partner_ident.cert_stat = p[VDO_INDEX_CSTAT];
@@ -6821,6 +6841,14 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 
 static void _tcpm_pd_vbus_on(struct tcpm_port *port)
 {
+	int i;
+
+	port->nr_snk_pdo = port->nr_snk_default_pdo;
+	for (i = 0; i < port->nr_snk_default_pdo; i++)
+		port->snk_pdo[i] = port->snk_default_pdo[i];
+
+	port->operating_snk_mw = port->operating_snk_default_mw;
+
 	tcpm_log_force(port, "VBUS on");
 	port->vbus_present = true;
 	/*
@@ -7945,6 +7973,196 @@ void tcpm_tcpc_reset(struct tcpm_port *port)
 }
 EXPORT_SYMBOL_GPL(tcpm_tcpc_reset);
 
+/*
+ * Spreadtrum additions used by the SC27xx PD controller and by the charging
+ * drivers, taken from the 4.14 vendor port manager.
+ */
+static unsigned int tcpm_copy_pdos(u32 *dest_pdo, const u32 *src_pdo,
+				   unsigned int nr_pdo)
+{
+	unsigned int i;
+
+	if (nr_pdo > PDO_MAX_OBJECTS)
+		nr_pdo = PDO_MAX_OBJECTS;
+
+	for (i = 0; i < nr_pdo; i++)
+		dest_pdo[i] = src_pdo[i];
+
+	return nr_pdo;
+}
+
+int tcpm_update_source_capabilities(struct tcpm_port *port, const u32 *pdo,
+				    unsigned int nr_pdo)
+{
+	if (tcpm_validate_caps(port, pdo, nr_pdo))
+		return -EINVAL;
+
+	mutex_lock(&port->lock);
+	port->nr_src_pdo = tcpm_copy_pdos(port->src_pdo, pdo, nr_pdo);
+	switch (port->state) {
+	case SRC_UNATTACHED:
+	case SRC_ATTACH_WAIT:
+	case SRC_TRYWAIT:
+		tcpm_set_cc(port, tcpm_rp_cc(port));
+		break;
+	case SRC_SEND_CAPABILITIES:
+	case SRC_NEGOTIATE_CAPABILITIES:
+	case SRC_READY:
+	case SRC_WAIT_NEW_CAPABILITIES:
+		tcpm_set_cc(port, tcpm_rp_cc(port));
+		tcpm_set_state(port, SRC_SEND_CAPABILITIES, 0);
+		break;
+	default:
+		break;
+	}
+	mutex_unlock(&port->lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(tcpm_update_source_capabilities);
+
+int tcpm_update_sink_capabilities(struct tcpm_port *port, const u32 *pdo,
+				  unsigned int nr_pdo,
+				  unsigned int operating_snk_mw)
+{
+	if (tcpm_validate_caps(port, pdo, nr_pdo))
+		return -EINVAL;
+
+	mutex_lock(&port->lock);
+	port->nr_snk_pdo = tcpm_copy_pdos(port->snk_pdo, pdo, nr_pdo);
+	port->operating_snk_mw = operating_snk_mw;
+	port->update_sink_caps = true;
+
+	switch (port->state) {
+	case SNK_NEGOTIATE_CAPABILITIES:
+	case SNK_NEGOTIATE_PPS_CAPABILITIES:
+	case SNK_READY:
+	case SNK_TRANSITION_SINK:
+	case SNK_TRANSITION_SINK_VBUS:
+		if (port->pps_data.active) {
+			tcpm_set_state(port, SNK_NEGOTIATE_PPS_CAPABILITIES, 0);
+		} else {
+			tcpm_log(port, "%s SNK_NEGOTIATE_CAPABILITIES", __func__);
+			tcpm_set_state(port, SNK_NEGOTIATE_CAPABILITIES, 0);
+		}
+		break;
+	default:
+		break;
+	}
+	mutex_unlock(&port->lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(tcpm_update_sink_capabilities);
+
+void tcpm_get_source_capabilities(struct tcpm_port *port,
+				  struct adapter_power_cap *pd_source_cap)
+{
+	int i;
+
+	if (!port) {
+		pd_source_cap->nr_source_caps = 0;
+		pr_warn("port Null!!!\n");
+		return;
+	}
+
+	/* Clears SRC_CAP in the disconnected state */
+	if (tcpm_port_is_disconnected(port) &&
+	    (port->state == SRC_UNATTACHED || port->state == SNK_UNATTACHED ||
+	     port->state == TOGGLING)) {
+		for (i = 0; i < pd_source_cap->nr_source_caps; i++) {
+			pd_source_cap->max_mv[i] = 0;
+			pd_source_cap->min_mv[i] = 0;
+			pd_source_cap->ma[i] = 0;
+			pd_source_cap->pwr_mw_limit[i] = 0;
+		}
+		pd_source_cap->nr_source_caps = 0;
+		return;
+	}
+
+	pd_source_cap->nr_source_caps = port->nr_source_caps;
+	for (i = 0; i < port->nr_source_caps; i++) {
+		u32 pdo = port->source_caps[i];
+		enum pd_pdo_type type = pdo_type(pdo);
+
+		pd_source_cap->type[i] = type;
+		switch (type) {
+		case PDO_TYPE_FIXED:
+			pd_source_cap->max_mv[i] = pdo_fixed_voltage(pdo);
+			pd_source_cap->min_mv[i] = pd_source_cap->max_mv[i];
+			pd_source_cap->ma[i] = pdo_max_current(pdo);
+			break;
+		case PDO_TYPE_VAR:
+			pd_source_cap->max_mv[i] = pdo_max_voltage(pdo);
+			pd_source_cap->min_mv[i] = pdo_min_voltage(pdo);
+			pd_source_cap->ma[i] = pdo_max_current(pdo);
+			break;
+		case PDO_TYPE_BATT:
+			pd_source_cap->max_mv[i] = pdo_max_voltage(pdo);
+			pd_source_cap->min_mv[i] = pdo_min_voltage(pdo);
+			pd_source_cap->pwr_mw_limit[i] = pdo_max_power(pdo);
+			break;
+		case PDO_TYPE_APDO:
+			if (pdo_apdo_type(pdo) == APDO_TYPE_PPS) {
+				pd_source_cap->max_mv[i] = pdo_pps_apdo_max_voltage(pdo);
+				pd_source_cap->min_mv[i] = pdo_pps_apdo_min_voltage(pdo);
+				pd_source_cap->ma[i] = pdo_pps_apdo_max_current(pdo);
+			} else {
+				pd_source_cap->nr_source_caps = pd_source_cap->nr_source_caps - 1;
+			}
+			break;
+		default:
+			pd_source_cap->nr_source_caps = pd_source_cap->nr_source_caps - 1;
+			break;
+		}
+	}
+}
+EXPORT_SYMBOL_GPL(tcpm_get_source_capabilities);
+
+void sprd_tcpm_source_pdo_switch(struct tcpm_port *port, int mv, int ma)
+{
+	unsigned long flags = 0;
+	int ret = 0;
+
+	if (!port) {
+		pr_err("%s tcpm_sysfs->port is null\n", __func__);
+		return;
+	}
+	flags |= (GENMASK(29, 25) & port->src_pdo[0]);
+
+	port->src_pdo[0] = PDO_FIXED(mv, ma, flags);
+	ret = tcpm_update_source_capabilities(port, port->src_pdo, 1);
+	if (ret < 0) {
+		pr_err("%s: tcpm_update_source_capabilities fail\n", __func__);
+		return;
+	}
+
+	pr_err("%s source_pdo mv = %d ma = %d success\n", __func__, mv, ma);
+}
+EXPORT_SYMBOL_GPL(sprd_tcpm_source_pdo_switch);
+
+/*
+ * The vendor version cancels the two state machine delayed works and the
+ * event work. Here the state machines are kthread works armed by hrtimers.
+ */
+void tcpm_shutdown(struct tcpm_port *port)
+{
+	int ret;
+
+	if (port->pps_data.active) {
+		ret = tcpm_pps_activate(port, false);
+		if (ret) {
+			pr_err("failed to disbale pps at shutdown, ret = %d", ret);
+			return;
+		}
+	}
+
+	hrtimer_cancel(&port->state_machine_timer);
+	kthread_cancel_work_sync(&port->state_machine);
+	hrtimer_cancel(&port->vdm_state_machine_timer);
+	kthread_cancel_work_sync(&port->vdm_state_machine);
+	kthread_cancel_work_sync(&port->event_work);
+}
+EXPORT_SYMBOL_GPL(tcpm_shutdown);
+
 static void tcpm_port_unregister_pd(struct tcpm_port *port)
 {
 	int i;
@@ -8176,7 +8394,7 @@ static int tcpm_fw_get_caps(struct tcpm_port *port, struct fwnode_handle *fwnode
 	const char *opmode_str;
 	u32 *src_pdo, *snk_pdo;
 	u32 uw, frs_current;
-	int ret = 0, i;
+	int ret = 0, i, j;
 	int mode;
 
 	if (!fwnode)
@@ -8338,6 +8556,11 @@ static int tcpm_fw_get_caps(struct tcpm_port *port, struct fwnode_handle *fwnode
 					       sizeof(u32) * nr_snk_pdo,
 					       0);
 				port->operating_snk_mw = port->pd_list[0]->operating_snk_mw;
+
+				port->nr_snk_default_pdo = port->nr_snk_pdo;
+				for (j = 0; j < port->nr_snk_default_pdo; j++)
+					port->snk_default_pdo[j] = port->snk_pdo[j];
+				port->operating_snk_default_mw = port->operating_snk_mw;
 			}
 		}
 	}
@@ -8661,9 +8884,17 @@ static int devm_tcpm_psy_register(struct tcpm_port *port)
 {
 	struct power_supply_config psy_cfg = {};
 	const char *port_dev_name = dev_name(port->dev);
-	size_t psy_name_len = strlen(tcpm_psy_name_prefix) +
-				     strlen(port_dev_name) + 1;
+	size_t psy_name_len;
 	char *psy_name;
+
+	/*
+	 * WIP: the vendor charging drivers (charger-manager, the SC2730 fast
+	 * charger) look this supply up by the name it has in the vendor
+	 * kernel, where the PD controller device is called "sc27xx-pd".
+	 */
+	if (device_is_compatible(port->dev, "sprd,sc2730-pd"))
+		port_dev_name = "sc27xx-pd";
+	psy_name_len = strlen(tcpm_psy_name_prefix) + strlen(port_dev_name) + 1;
 
 	psy_cfg.drv_data = port;
 	psy_cfg.fwnode = dev_fwnode(port->dev);

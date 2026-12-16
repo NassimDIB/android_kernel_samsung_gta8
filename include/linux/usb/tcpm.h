@@ -130,6 +130,13 @@ enum tcpm_transmit_type {
  *		swap following Discover Identity on SOP' occurs.
  *		Return true when the TCPM is allowed to request a Vconn swap
  *		after Discovery Identity on SOP.
+ * @set_swap:	Optional; Spreadtrum addition. Tells the port controller that a
+ *		power role swap is starting, in progress or finished. Nothing in
+ *		the port manager calls it yet.
+ * @set_typec_role:
+ *		Optional; Spreadtrum addition. Asks the Type-C controller to
+ *		prefer one power role during a power role swap. Nothing in the
+ *		port manager calls it yet.
  */
 struct tcpc_dev {
 	struct fwnode_handle *fwnode;
@@ -170,6 +177,10 @@ struct tcpc_dev {
 	void (*check_contaminant)(struct tcpc_dev *dev);
 	bool (*cable_comm_capable)(struct tcpc_dev *dev);
 	bool (*attempt_vconn_swap_discovery)(struct tcpc_dev *dev);
+	int (*set_swap)(struct tcpc_dev *dev, bool en, bool role);
+	int (*set_typec_role)(struct tcpc_dev *tcpc,
+			      enum typec_port_type role,
+			      enum typec_data_role data);
 };
 
 struct tcpm_port;
