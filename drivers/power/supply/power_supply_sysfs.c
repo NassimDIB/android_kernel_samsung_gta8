@@ -58,6 +58,8 @@ static const char * const POWER_SUPPLY_TYPE_TEXT[] = {
 	[POWER_SUPPLY_TYPE_USB_PD_DRP]		= "USB_PD_DRP",
 	[POWER_SUPPLY_TYPE_APPLE_BRICK_ID]	= "BrickID",
 	[POWER_SUPPLY_TYPE_WIRELESS]		= "Wireless",
+	[POWER_SUPPLY_TYPE_OTG]			= "OTG",
+	[POWER_SUPPLY_TYPE_USB_FLOAT]		= "USB_FLOAT",
 };
 
 static const char * const POWER_SUPPLY_USB_TYPE_TEXT[] = {
@@ -73,6 +75,9 @@ static const char * const POWER_SUPPLY_USB_TYPE_TEXT[] = {
 	[POWER_SUPPLY_USB_TYPE_PD_SPR_AVS]	= "PD_SPR_AVS",
 	[POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS]	= "PD_PPS_SPR_AVS",
 	[POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID]	= "BrickID",
+	[POWER_SUPPLY_USB_TYPE_SFCP_1P0]	= "SFCP_1P0",
+	[POWER_SUPPLY_USB_TYPE_SFCP_2P0]	= "SFCP_2P0",
+	[POWER_SUPPLY_USB_TYPE_FLOAT]		= "FLOAT",
 };
 
 static const char * const POWER_SUPPLY_STATUS_TEXT[] = {
@@ -81,6 +86,18 @@ static const char * const POWER_SUPPLY_STATUS_TEXT[] = {
 	[POWER_SUPPLY_STATUS_DISCHARGING]	= "Discharging",
 	[POWER_SUPPLY_STATUS_NOT_CHARGING]	= "Not charging",
 	[POWER_SUPPLY_STATUS_FULL]		= "Full",
+};
+
+#ifdef CONFIG_TARGET_UMS512_1H10
+static const char * const POWER_SUPPLY_BATT_TYPE_TEXT[] = {
+	"1: Model:HQ-6300NA-ATL", "2: Model:HQ-6300SD-SCUD-BYD",
+	"3: Model:HQ-6300SA-SCUD-ATL", "battery-UNKNOWN"
+};
+#endif
+
+/* Protection mode written to batt_full_capacity, handed over as a string */
+static char power_supply_protection_mode[32] = {
+	"100"
 };
 
 static const char * const POWER_SUPPLY_CHARGE_TYPE_TEXT[] = {
@@ -229,6 +246,33 @@ static struct power_supply_attr power_supply_attrs[] __ro_after_init = {
 	POWER_SUPPLY_ATTR(INTERNAL_RESISTANCE),
 	POWER_SUPPLY_ATTR(STATE_OF_HEALTH),
 	POWER_SUPPLY_ATTR(TYPEC_CC_ORIENTATION),
+	POWER_SUPPLY_ATTR(BATT_CURRENT_EVENT),
+	POWER_SUPPLY_ATTR(CHARGE_DONE),
+	POWER_SUPPLY_ATTR(STORE_MODE),
+	POWER_SUPPLY_ATTR(BATT_SLATE_MODE),
+	POWER_SUPPLY_ATTR(BATT_CURRENT_UA_NOW),
+	POWER_SUPPLY_ATTR(BATTERY_CYCLE),
+	POWER_SUPPLY_ATTR(BATT_FULL_CAPACITY),
+	POWER_SUPPLY_ATTR(CHG_INFO),
+	POWER_SUPPLY_ATTR(INPUT_CURRENT_NOW),
+	POWER_SUPPLY_ATTR(BATT_MISC_EVENT),
+	POWER_SUPPLY_ATTR(CONSTANT_SOC_VAL),
+	POWER_SUPPLY_ATTR(WIRELESS_TYPE),
+	POWER_SUPPLY_ATTR(CHARGE_ENABLED),
+	POWER_SUPPLY_ATTR(INPUT_SUSPEND),
+	POWER_SUPPLY_ATTR(POWER_PATH_ENABLED),
+	POWER_SUPPLY_ATTR(DUMP_CHARGER_IC),
+	POWER_SUPPLY_ATTR(BATT_RESISTANCE),
+#ifdef CONFIG_TARGET_UMS512_1H10
+	POWER_SUPPLY_ENUM_ATTR(BATT_TYPE),
+#else
+	POWER_SUPPLY_ATTR(BATT_TYPE),
+#endif
+	POWER_SUPPLY_ATTR(BATT_PROTECT_FLAG),
+	POWER_SUPPLY_ATTR(EN_BATT_PROTECT),
+	POWER_SUPPLY_ATTR(BATT_SOC_RECHG),
+	POWER_SUPPLY_ATTR(FEED_WATCHDOG),
+	POWER_SUPPLY_ATTR(EN_CHG_TIMER),
 	/* Properties of type `const char *' */
 	POWER_SUPPLY_ATTR(MODEL_NAME),
 	POWER_SUPPLY_ATTR(MANUFACTURER),
@@ -398,6 +442,7 @@ static ssize_t power_supply_format_property(struct device *dev,
 		ret = power_supply_show_charge_types(dev, psy,
 						     value.intval, buf);
 		break;
+	case POWER_SUPPLY_PROP_CHG_INFO:
 	case POWER_SUPPLY_PROP_MODEL_NAME ... POWER_SUPPLY_PROP_SERIAL_NUMBER:
 		ret = sysfs_emit(buf, "%s\n", value.strval);
 		break;
@@ -429,6 +474,20 @@ static ssize_t power_supply_store_property(struct device *dev,
 	const struct power_supply_attr *ps_attr = to_ps_attr(attr);
 	enum power_supply_property psp = dev_attr_psp(attr);
 	union power_supply_propval value;
+
+	if (psp == POWER_SUPPLY_PROP_BATT_FULL_CAPACITY) {
+		strscpy(power_supply_protection_mode, buf,
+			sizeof(power_supply_protection_mode));
+		dev_info(dev, "power_supply_protection_mode= %s \n",
+			 power_supply_protection_mode);
+		value.strval = power_supply_protection_mode;
+
+		ret = power_supply_set_property(psy, psp, &value);
+		if (ret < 0)
+			return ret;
+
+		return count;
+	}
 
 	ret = -EINVAL;
 	if (ps_attr->text_values_len > 0) {

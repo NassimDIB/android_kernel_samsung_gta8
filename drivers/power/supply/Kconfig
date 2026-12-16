@@ -558,9 +558,15 @@ config CHARGER_GPIO
 	  This driver can be build as a module. If so, the module will be
 	  called gpio-charger.
 
+config BATTERY_ID_VIA_ADC
+	bool "battery id via adc"
+	depends on IIO
+
 config CHARGER_MANAGER
-	tristate "Battery charger manager for multiple chargers"
+	bool "Battery charger manager for multiple chargers"
 	depends on REGULATOR
+	depends on BATTERY_ID_VIA_ADC
+	depends on TYPEC_TCPM
 	select EXTCON
 	help
 	  Say Y to enable charger-manager support, which allows multiple
@@ -963,13 +969,16 @@ config CHARGER_CROS_CONTROL
 	  called cros_charge-control.
 
 config CHARGER_SGM4154X
-	tristate "SG Micro SGM4154x charger OTG boost driver"
+	tristate "SGM SGM4154X Charger"
 	depends on I2C
+	depends on GPIOLIB || COMPILE_TEST
 	depends on REGULATOR
+	depends on CHARGER_MANAGER
+	depends on BATTERY_ID_VIA_ADC
+	depends on USB_PHY
 	select REGMAP_I2C
 	help
-	  Say Y here to enable the VBUS boost output of the SG Micro
-	  SGM4154x battery charger, used to power USB accessories.
+	  Say Y to include support for SGM SGM41511 Battery Charger.
 
 config CHARGER_SC2731
 	tristate "Spreadtrum SC2731 charger driver"
@@ -982,8 +991,19 @@ config FUEL_GAUGE_SC27XX
 	tristate "Spreadtrum SC27XX fuel gauge driver"
 	depends on MFD_SC27XX_PMIC || COMPILE_TEST
 	depends on IIO
+	depends on CHARGER_MANAGER
+	depends on BATTERY_ID_VIA_ADC
 	help
 	  Say Y here to enable support for fuel gauge with SC27XX
+	  PMIC chips.
+
+config FAST_CHARGER_SC2730
+	tristate "Spreadtrum SC2730 fast charger driver"
+	depends on MFD_SC27XX_PMIC || COMPILE_TEST
+	depends on CHARGER_MANAGER
+	depends on USB_PHY
+	help
+	  Say Y here to enable support for fast charging with SC2730
 	  PMIC chips.
 
 config GTA8_FGU_RO
