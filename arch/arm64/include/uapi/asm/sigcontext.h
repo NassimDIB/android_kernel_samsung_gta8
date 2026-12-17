@@ -78,7 +78,12 @@ struct fpsimd_context {
 	struct _aarch64_ctx head;
 	__u32 fpsr;
 	__u32 fpcr;
+#if defined(__aarch64__) || defined(__KERNEL__)
 	__uint128_t vregs[32];
+#else
+	/* 32-bit userspace has no 128-bit integer type */
+	__u64 vregs[64] __attribute__((__aligned__(16)));
+#endif
 };
 
 /*
