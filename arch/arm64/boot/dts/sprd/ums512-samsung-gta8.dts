@@ -111,49 +111,6 @@
 		avee-gpios = <&ap_gpio 138 GPIO_ACTIVE_HIGH>;
 	};
 
-	firmware {
-		android {
-			compatible = "android,firmware";
-			boot_devices = "soc/70000000.apb/71400000.mmc", "soc/soc:apb@70000000/71400000.mmc", "71400000.mmc";
-
-			fstab {
-				compatible = "android,fstab";
-
-				system {
-					compatible = "android,system";
-					dev = "system";
-					type = "ext4";
-					mnt_flags = "ro";
-					fsmgr_flags = "wait,logical,first_stage_mount";
-				};
-
-				system_ext {
-					compatible = "android,system_ext";
-					dev = "system_ext";
-					type = "ext4";
-					mnt_flags = "ro";
-					fsmgr_flags = "wait,logical,first_stage_mount";
-				};
-
-				vendor {
-					compatible = "android,vendor";
-					dev = "vendor";
-					type = "ext4";
-					mnt_flags = "ro";
-					fsmgr_flags = "wait,logical,first_stage_mount";
-				};
-
-				product {
-					compatible = "android,product";
-					dev = "product";
-					type = "ext4";
-					mnt_flags = "ro";
-					fsmgr_flags = "wait,logical,first_stage_mount";
-				};
-			};
-		};
-	};
-
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
