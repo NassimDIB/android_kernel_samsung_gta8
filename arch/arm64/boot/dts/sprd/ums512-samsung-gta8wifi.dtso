@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Samsung Galaxy Tab A8 Wi-Fi (SM-X200) overlay
+ *
+ * The vendor bootloader looks up the overlay whose sprd,sc-id matches the
+ * board and applies it to the base tree. The whole board is described in the
+ * base tree, so this only carries what the bootloader expects to find.
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	model = "Samsung Galaxy Tab A8 Wi-Fi (SM-X200)";
+	compatible = "sprd,ums512-25c10";
+	sprd,sc-id = "ums512 wifionly 1000";
+	sprd,board_id = <0x1100>;
+};
+
+&chosen {
+	bootargs_ext = "androidboot.hardware=ums512_25c10 androidboot.dtbo_idx=0";
+};
