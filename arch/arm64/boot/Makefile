@@ -17,7 +17,7 @@
 OBJCOPYFLAGS_Image :=-O binary -R .note -R .note.gnu.build-id -R .comment -S
 
 targets := Image Image.bz2 Image.gz Image.lz4 Image.lzma Image.lzo \
-	Image.zst Image.xz image.fit
+	Image.zst Image.xz image.fit Image.lk
 
 $(obj)/Image: vmlinux FORCE
 	$(call if_changed,objcopy)
@@ -45,6 +45,17 @@ $(obj)/Image.xz: $(obj)/Image FORCE
 
 $(obj)/image.fit: $(obj)/Image $(obj)/dts/dtbs-list FORCE
 	$(call if_changed,fit)
+
+# Image wrapped in a relocation stub for the Unisoc lk bootloader
+quiet_cmd_lkreloc = LKRELOC $@
+      cmd_lkreloc = $(CC) $(CLANG_FLAGS) -c -o $(obj)/lk-reloc.o \
+		-DIMAGE_PATH='"$(obj)/Image"' \
+		-DIMAGE_SIZE=$$(od -An -tu8 -j16 -N8 $(obj)/Image | tr -d ' ') \
+		$(src)/lk-reloc.S && \
+		$(OBJCOPY) -O binary $(obj)/lk-reloc.o $@
+
+$(obj)/Image.lk: $(obj)/Image $(src)/lk-reloc.S FORCE
+	$(call if_changed,lkreloc)
 
 EFI_ZBOOT_PAYLOAD	:= Image
 EFI_ZBOOT_BFD_TARGET	:= elf64-littleaarch64
