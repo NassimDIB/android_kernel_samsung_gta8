@@ -42,7 +42,7 @@
 #include "sprd-string.h"
 #include "agdsp_access.h"
 
-#define sp_asoc_pr_dbg pr_info
+#define sp_asoc_pr_dbg pr_debug
 #define sp_asoc_pr_info pr_info
 
 #define AUDIO_SMSG_RINGHDR_EXT_SIZE	(16)

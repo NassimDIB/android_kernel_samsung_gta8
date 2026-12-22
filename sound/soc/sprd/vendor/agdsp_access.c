@@ -318,7 +318,6 @@ EXPORT_SYMBOL(agdsp_set_mboxchan);
 
 int agdsp_access_enable(void)
 {
-	pr_info("gta8: %s from %pS (%s)\n", __func__, __builtin_return_address(0), current->comm);
 	int ret = 0;
 	int cnt = 0;
 	int val = 0;
@@ -444,7 +443,6 @@ EXPORT_SYMBOL(agdsp_access_enable);
 
 int agdsp_access_disable(void)
 {
-	pr_info("gta8: %s from %pS (%s)\n", __func__, __builtin_return_address(0), current->comm);
 	struct agdsp_access *dsp_ac = g_agdsp_access;
 
 	pr_dbg("%s entry\n", __func__);
@@ -833,7 +831,7 @@ static int agdsp_access_resume_early(struct device *dev)
 	agdsp_wake_pending = false;
 	ret = restore_access();
 	regmap_read(dsp_ac->pmu_apb, dsp_ac->audcp_pmu_pwr_status4_reg, &val);
-	pr_info("gta8: AUDCP woken after suspend (release %u, busy %u, ret %d, status4 %08x -> %08x)\n",
+	pr_debug("AUDCP woken after suspend (release %u, busy %u, ret %d, status4 %08x -> %08x)\n",
 		agdsp_release_cnt, agdsp_busy_cnt, ret, agdsp_status4_asleep,
 		val);
 	return 0;
