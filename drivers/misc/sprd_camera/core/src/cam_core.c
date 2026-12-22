@@ -15,6 +15,7 @@
 #include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
@@ -24,6 +25,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
 #include <linux/slab.h>
 #include <linux/sprd_iommu.h>
 
@@ -60,6 +62,7 @@
 
 #define IMG_DEVICE_NAME                 "sprd_image"
 #define CAMERA_TIMEOUT                  5000
+#define CAMERA_RECOVERY_MAX             3
 #define CAMERA_LONGEXP_TIMEOUT          50000
 
 #define THREAD_STOP_TIMEOUT             3000
@@ -342,6 +345,11 @@ struct camera_module {
 	struct completion streamoff_com;
 
 	struct timer_list cam_timer;
+
+	struct work_struct recovery_work;/* restart after a DCAM error */
+	atomic_t dcam_recovery;
+	unsigned long recovery_time;
+	uint32_t recovery_count;
 
 	struct camera_queue zsl_fifo_queue;/* for cmp timestamp */
 	struct camera_frame *dual_frame;/* 0: no, to find, -1: no need find */
@@ -2744,6 +2752,121 @@ static int camcore_isp_callback(enum isp_cb_type type, void *param, void *priv_d
 	return ret;
 }
 
+static void camcore_dcam_result_queue_reset(struct dcam_sw_context *sw_ctx)
+{
+	struct isp_offline_param *in_param, *prev;
+	struct dcam_path_desc *path;
+	struct camera_frame *frame;
+	int i;
+
+	for (i = 0; i < DCAM_PATH_MAX; i++) {
+		path = &sw_ctx->path[i];
+		while ((frame = cam_queue_dequeue(&path->result_queue,
+						  struct camera_frame, list))) {
+			pr_debug("DCAM%u path%d fid %u\n",
+				 sw_ctx->sw_ctx_id, i, frame->fid);
+
+			in_param = (struct isp_offline_param *)frame->param_data;
+			while (in_param) {
+				prev = (struct isp_offline_param *)in_param->prev;
+				kfree(in_param);
+				in_param = prev;
+			}
+			frame->param_data = NULL;
+
+			/* Once queued, the frame may be taken by someone else. */
+			if (frame->sync_data)
+				dcam_core_dcam_if_release_sync(frame->sync_data,
+							       frame);
+
+			if (frame->is_reserved) {
+				cam_queue_enqueue(&path->reserved_buf_queue,
+						  &frame->list);
+			} else {
+				if (path->path_id == DCAM_PATH_FULL)
+					cam_buf_iommu_unmap(&frame->buf);
+				cam_queue_enqueue(&path->out_buf_queue,
+						  &frame->list);
+			}
+		}
+	}
+}
+
+static void camcore_dcam_error_report(struct camera_module *module)
+{
+	struct camera_frame *pframe;
+
+	pframe = cam_queue_empty_frame_get();
+	if (pframe) {
+		pframe->evt = IMG_TX_ERR;
+		pframe->irq_type = CAMERA_IRQ_IMG;
+		if (cam_queue_enqueue(&module->frm_queue, &pframe->list))
+			cam_queue_empty_frame_put(pframe);
+	}
+	complete(&module->frm_com);
+}
+
+/*
+ * A burst of memory traffic can overflow the DCAM input FIFO. Only the current
+ * frame is lost, so restart the pipe instead of failing the whole session.
+ * Give up when the errors keep coming back.
+ */
+static bool camcore_dcam_recovery_allowed(struct camera_module *module,
+					  struct dcam_sw_context *sw_ctx)
+{
+	if (atomic_read(&module->state) != CAM_RUNNING ||
+	    sw_ctx != &module->dcam_dev_handle->sw_ctx[module->cur_sw_ctx_id])
+		return false;
+
+	if (module->paused || module->aux_dcam_dev || sw_ctx->offline ||
+	    sw_ctx->is_fdr || sw_ctx->slowmotion_count || sw_ctx->fmcu)
+		return false;
+
+	if (time_after(jiffies, module->recovery_time + HZ))
+		module->recovery_count = 0;
+	module->recovery_time = jiffies;
+
+	return module->recovery_count++ < CAMERA_RECOVERY_MAX;
+}
+
+static void camcore_dcam_recovery_work(struct work_struct *work)
+{
+	struct camera_module *module =
+		container_of(work, struct camera_module, recovery_work);
+	const struct dcam_pipe_ops *ops;
+	struct dcam_sw_context *sw_ctx;
+	int ret;
+
+	mutex_lock(&module->lock);
+
+	/* A stream off may have come first. */
+	if (!atomic_xchg(&module->dcam_recovery, 0) ||
+	    atomic_read(&module->state) != CAM_RUNNING)
+		goto unlock;
+
+	ops = module->dcam_dev_handle->dcam_pipe_ops;
+	sw_ctx = &module->dcam_dev_handle->sw_ctx[module->cur_sw_ctx_id];
+
+	synchronize_irq(sw_ctx->hw_ctx->irq);
+	camcore_dcam_result_queue_reset(sw_ctx);
+
+	ret = ops->ioctl(sw_ctx, DCAM_IOCTL_RECFG_PARAM, NULL);
+	if (!ret)
+		ret = ops->start(sw_ctx, 1);
+	if (ret) {
+		pr_err("fail to restart DCAM%u, ret %d\n", sw_ctx->hw_ctx_id, ret);
+		atomic_set(&sw_ctx->state, STATE_ERROR);
+		ops->stop(sw_ctx, DCAM_STOP);
+		camcore_dcam_error_report(module);
+		goto unlock;
+	}
+
+	pr_info("camera %d: DCAM%u restarted\n", module->idx, sw_ctx->hw_ctx_id);
+
+unlock:
+	mutex_unlock(&module->lock);
+}
+
 static int camcore_dcam_callback(enum dcam_cb_type type, void *param, void *priv_data)
 {
 	int ret = 0, cap_frame = 0, total_cap_num = 0, recycle = 0;
@@ -2790,15 +2913,16 @@ static int camcore_dcam_callback(enum dcam_cb_type type, void *param, void *priv
 		trace.idx = dcam_sw_ctx->hw_ctx_id;
 		hw->isp_ioctl(hw, ISP_HW_CFG_REG_TRACE, &trace);
 
-		module->dcam_dev_handle->dcam_pipe_ops->stop(dcam_sw_ctx, DCAM_STOP);
-
-		pframe = cam_queue_empty_frame_get();
-		if (pframe) {
-			pframe->evt = IMG_TX_ERR;
-			pframe->irq_type = CAMERA_IRQ_IMG;
-			ret = cam_queue_enqueue(&module->frm_queue, &pframe->list);
+		if (camcore_dcam_recovery_allowed(module, param)) {
+			atomic_set(&module->dcam_recovery, 1);
+			module->dcam_dev_handle->dcam_pipe_ops->stop(dcam_sw_ctx,
+								     DCAM_PAUSE_ONLINE);
+			schedule_work(&module->recovery_work);
+			return 0;
 		}
-		complete(&module->frm_com);
+
+		module->dcam_dev_handle->dcam_pipe_ops->stop(dcam_sw_ctx, DCAM_STOP);
+		camcore_dcam_error_report(module);
 		return 0;
 	}
 
@@ -7253,6 +7377,8 @@ static int camcore_module_init(struct camera_module *module)
 	module->flash_core_handle = get_cam_flash_handle(module->idx);
 
 	camcore_timer_init(&module->cam_timer, (unsigned long)module);
+	INIT_WORK(&module->recovery_work, camcore_dcam_recovery_work);
+	atomic_set(&module->dcam_recovery, 0);
 	module->attach_sensor_id = SPRD_SENSOR_ID_MAX + 1;
 	module->is_smooth_zoom = 1;
 	cam_queue_init(&module->frm_queue,
@@ -7888,7 +8014,10 @@ static int camcore_release(struct inode *node, struct file *file)
 	}
 	spin_unlock_irqrestore(&group->module_lock, flag);
 
+	mutex_lock(&module->lock);
 	ret = camioctl_stream_off(module, 0L);
+	mutex_unlock(&module->lock);
+	cancel_work_sync(&module->recovery_work);
 
 	camcore_module_deinit(module);
 

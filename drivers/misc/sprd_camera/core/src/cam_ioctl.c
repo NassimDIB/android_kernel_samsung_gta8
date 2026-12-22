@@ -1470,6 +1470,10 @@ static int camioctl_stream_off(struct camera_module *module,
 	if (module->dump_thrd.thread_task)
 		camcore_dumpraw_deinit(module);
 
+	/* A paused context must still go through the complete stop. */
+	if (atomic_xchg(&module->dcam_recovery, 0))
+		atomic_set(&sw_ctx->state, STATE_ERROR);
+
 	if (running) {
 		ret = module->dcam_dev_handle->dcam_pipe_ops->stop(sw_ctx, DCAM_STOP);
 		if (ret != 0)
@@ -3435,11 +3439,8 @@ static int camioctl_csi_switch(struct camera_module *module, unsigned long arg)
 	struct dcam_hw_context *hw_ctx = sw_ctx->hw_ctx;
 	struct dcam_switch_param csi_switch;
 	struct dcam_path_desc *path = NULL;
-	uint32_t j = 0;
-	struct camera_frame *frame = NULL;
 	uint32_t csi_connect = 0;
 	uint32_t loop = 0;
-	struct isp_offline_param *in_param = NULL;
 	struct camera_frame *pframe = NULL;
 
 	ret = copy_from_user(&csi_connect, (void __user *)arg, sizeof(uint32_t));
@@ -3473,38 +3474,7 @@ static int camioctl_csi_switch(struct camera_module *module, unsigned long arg)
 			dcam_int_tracker_reset(sw_ctx->hw_ctx_id);
 
 			/* reset result q */
-			for (j = 0; j < DCAM_PATH_MAX; j++) {
-				path = &sw_ctx->path[j];
-				if (path == NULL)
-					continue;
-				frame = cam_queue_dequeue(&path->result_queue, struct camera_frame, list);
-				while (frame) {
-					pr_debug("DCAM%u path%d fid %u\n", sw_ctx->sw_ctx_id, j, frame->fid);
-
-					in_param = (struct isp_offline_param *)frame->param_data;
-					if (in_param) {
-						struct isp_offline_param *prev = NULL;
-						while (in_param) {
-							prev = (struct isp_offline_param *)in_param->prev;
-							kfree(in_param);
-							in_param = prev;
-						}
-						frame->param_data = NULL;
-					}
-
-					if (frame->is_reserved)
-						cam_queue_enqueue(&path->reserved_buf_queue, &frame->list);
-					else {
-						cam_queue_enqueue(&path->out_buf_queue, &frame->list);
-						if (path->path_id == DCAM_PATH_FULL)
-							cam_buf_iommu_unmap(&frame->buf);
-					}
-					if (frame->sync_data)
-						dcam_core_dcam_if_release_sync(frame->sync_data, frame);
-
-					frame = cam_queue_dequeue(&path->result_queue, struct camera_frame, list);
-				}
-			}
+			camcore_dcam_result_queue_reset(sw_ctx);
 
 			/* unbind */
 			dcam_core_context_unbind(sw_ctx);
