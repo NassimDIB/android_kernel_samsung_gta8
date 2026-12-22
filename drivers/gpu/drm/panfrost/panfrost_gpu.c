@@ -9,8 +9,10 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 
 #include "panfrost_device.h"
 #include "panfrost_features.h"
@@ -418,12 +420,33 @@ static u64 panfrost_get_core_mask(struct panfrost_device *pfdev)
 	return core_mask;
 }
 
+/*
+ * Bus priority of the GPU. The register sits in the power domain of the GPU
+ * and has to be written again every time it is powered up.
+ */
+static void panfrost_gpu_init_qos(struct panfrost_device *pfdev)
+{
+	unsigned int args[3], old;
+	struct regmap *map;
+
+	map = syscon_regmap_lookup_by_phandle_args(pfdev->dev->of_node, "sprd,qos",
+						   ARRAY_SIZE(args), args);
+	if (IS_ERR(map))
+		return;
+
+	if (!regmap_read(map, args[0], &old))
+		dev_info_once(pfdev->dev, "bus QoS 0x%x, was 0x%x\n",
+			      (old & ~args[1]) | args[2], old);
+	regmap_update_bits(map, args[0], args[1], args[2]);
+}
+
 void panfrost_gpu_power_on(struct panfrost_device *pfdev)
 {
 	int ret;
 	u32 val;
 	u64 core_mask;
 
+	panfrost_gpu_init_qos(pfdev);
 	panfrost_gpu_init_quirks(pfdev);
 	core_mask = panfrost_get_core_mask(pfdev);
 

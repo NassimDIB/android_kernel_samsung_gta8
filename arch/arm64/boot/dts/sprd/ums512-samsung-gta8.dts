@@ -97,6 +97,8 @@
 			 <&ap_clk CLK_DISPC0_DPI>,
 			 <&apahb_gate CLK_DSI_EB>;
 		clock-names = "core", "clk", "dpi", "dsi";
+		/* AP_QOS2: thresholds 0xc for reads, 0xf for writes, vendor DT */
+		sprd,qos = <&ap_ahb_regs 0xbc 0xff 0xcf>;
 		width-mm = <143>;
 		height-mm = <228>;
 		sprd,boot-framebuffer = <&framebuffer0>;
@@ -521,6 +523,8 @@
 
 &gpu {
 	mali-supply = <&vddgpu>;
+	/* GPU_NIC400_QOS: software QoS 6, thresholds 0xf, as in the vendor DT */
+	sprd,qos = <&gpu_apb_regs 0x10 0x1ffff 0x1ff66>;
 	status = "okay";
 };
 

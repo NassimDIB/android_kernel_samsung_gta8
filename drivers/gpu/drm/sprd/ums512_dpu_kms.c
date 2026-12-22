@@ -35,12 +35,14 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/ums512_panel_notifier.h>
 
 #include <drm/clients/drm_client_setup.h>
@@ -1559,6 +1561,23 @@ static int dpu_read_mode(struct ums512_dpu *dpu, struct clk *dpi_clk)
 	return 0;
 }
 
+/* Threshold above which the AHB fabric treats the DPU requests as urgent. */
+static void dpu_init_qos_threshold(struct device *dev)
+{
+	unsigned int args[3], old;
+	struct regmap *map;
+
+	map = syscon_regmap_lookup_by_phandle_args(dev->of_node, "sprd,qos",
+						   ARRAY_SIZE(args), args);
+	if (IS_ERR(map))
+		return;
+
+	if (!regmap_read(map, args[0], &old))
+		dev_info(dev, "bus QoS threshold 0x%x, was 0x%x\n",
+			 (old & ~args[1]) | args[2], old);
+	regmap_update_bits(map, args[0], args[1], args[2]);
+}
+
 static int dpu_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1706,6 +1725,7 @@ static int dpu_probe(struct platform_device *pdev)
 	writel((0xa << 12) | (0xa << 8) | (0xd << 4) | 0xc | BIT(18) | BIT(22),
 	       dpu->base + REG_DPU_CFG1);
 	writel(0x14002, dpu->base + REG_DPU_CFG2);
+	dpu_init_qos_threshold(dev);
 	if (dpu->mmu) {
 		u32 cfg = readl(dpu->mmu + VAU_CFG);
 
