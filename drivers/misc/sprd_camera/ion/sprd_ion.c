@@ -27,6 +27,7 @@
 #include <linux/uaccess.h>
 
 #define ION_SYSTEM_HEAP_NAME	"system"
+#define ION_UNCACHED_HEAP_NAME	"system-uncached"
 #define ION_CONTIG_HEAP_NAME	"default_cma_region"
 
 struct ion_allocation_data {
@@ -127,6 +128,13 @@ struct dma_buf *sprd_ion_alloc(size_t len, unsigned int heap_id_mask,
 		if (!heap_id_mask)
 			return ERR_PTR(-ENODEV);
 		heap = ION_CONTIG_HEAP_NAME;
+	} else if (!(flags & ION_FLAG_CACHED)) {
+		/*
+		 * The vendor libraries do no cache maintenance on the buffers
+		 * they allocate without this flag, e.g. the bitstream buffer
+		 * of the video decoders.
+		 */
+		heap = ION_UNCACHED_HEAP_NAME;
 	}
 
 	dmabuf = dma_heap_kernel_alloc(heap, len, O_RDWR | O_CLOEXEC, 0);
