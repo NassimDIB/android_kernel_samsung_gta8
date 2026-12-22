@@ -75,6 +75,7 @@
 #define SDHCI_SPRD_PHY_DLL_CLK		52000000
 
 #define SDHCI_SPRD_MAX_RANGE		0xff
+#define SDHCI_SPRD_DATA_IDLE_US		100
 #define SDHCI_SPRD_CMD_DLY_MASK		GENMASK(15, 8)
 #define SDHCI_SPRD_POSRD_DLY_MASK	GENMASK(23, 16)
 #define SDHCI_SPRD_CPST_EN		GENMASK(27, 24)
@@ -440,6 +441,29 @@ static void sdhci_sprd_set_power(struct sdhci_host *host, unsigned char mode,
 	}
 }
 
+/*
+ * A software reset does not stop a data transfer on this controller. When the
+ * command of a transfer fails, the data the card still sends would raise its
+ * interrupts after the request is gone, possibly during the next one. Let the
+ * data line become idle, then drop what the transfer left behind.
+ */
+static void sdhci_sprd_reset(struct sdhci_host *host, u8 mask)
+{
+	u32 state;
+
+	if (!(mask & SDHCI_RESET_ALL)) {
+		read_poll_timeout_atomic(sdhci_readl, state,
+					 !(state & SDHCI_DATA_INHIBIT),
+					 1, SDHCI_SPRD_DATA_IDLE_US, false,
+					 host, SDHCI_PRESENT_STATE);
+		sdhci_writel(host, SDHCI_INT_DATA_END | SDHCI_INT_DATA_TIMEOUT |
+			     SDHCI_INT_DATA_CRC | SDHCI_INT_DATA_END_BIT,
+			     SDHCI_INT_STATUS);
+	}
+
+	sdhci_reset(host, mask);
+}
+
 static const struct sdhci_ops sdhci_sprd_ops = {
 	.read_l = sdhci_sprd_readl,
 	.write_l = sdhci_sprd_writel,
@@ -450,7 +474,7 @@ static const struct sdhci_ops sdhci_sprd_ops = {
 	.get_max_clock = sdhci_sprd_get_max_clock,
 	.get_min_clock = sdhci_sprd_get_min_clock,
 	.set_bus_width = sdhci_set_bus_width,
-	.reset = sdhci_reset,
+	.reset = sdhci_sprd_reset,
 	.set_uhs_signaling = sdhci_sprd_set_uhs_signaling,
 	.hw_reset = sdhci_sprd_hw_reset,
 	.get_max_timeout_count = sdhci_sprd_get_max_timeout_count,
