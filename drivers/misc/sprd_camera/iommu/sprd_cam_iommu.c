@@ -109,8 +109,9 @@ static struct cam_iommu *cam_iommu_get(struct device *dev)
 
 static void cam_iommu_update(struct cam_iommu *iommu)
 {
+	/* The page table has to reach the memory before it is loaded again. */
 	if (iommu->hw_on)
-		writel_relaxed(0xffffffff, iommu->base + VAU_UPDATE);
+		writel(0xffffffff, iommu->base + VAU_UPDATE);
 }
 
 static void cam_iommu_hw_program(struct cam_iommu *iommu)
@@ -134,7 +135,7 @@ static void cam_iommu_hw_program(struct cam_iommu *iommu)
 		val &= ~VAU_CFG_VAOR_BYPASS;
 	writel_relaxed(val, iommu->base + VAU_CFG);
 
-	writel_relaxed(0xffffffff, iommu->base + VAU_UPDATE);
+	writel(0xffffffff, iommu->base + VAU_UPDATE);
 }
 
 int sprd_iommu_attach_device(struct device *dev)
