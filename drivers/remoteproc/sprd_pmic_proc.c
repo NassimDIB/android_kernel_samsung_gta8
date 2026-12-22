@@ -51,9 +51,6 @@
 
 #include "sprd_common.h"
 
-#define PMIC_LOADER_COMM	"modem_control"
-#define PMIC_LOADER_UID		1000
-
 #define PMIC_PMSYS_SIZE		0x200000
 #define PMIC_IRAM_BASE		0x849000
 #define PMIC_IRAM_SIZE		0x5000
@@ -448,8 +445,7 @@ static int pmic_check_loader(struct pmic_shim *s, const char *node)
 {
 	uid_t uid = from_kuid(&init_user_ns, current_euid());
 
-	if (!strcmp(current->comm, PMIC_LOADER_COMM) &&
-	    (uid == 0 || uid == PMIC_LOADER_UID))
+	if (uid == 0)
 		return 0;
 
 	dev_warn_ratelimited(s->dev, "%s: write refused for %s[%d] uid %u\n",
@@ -915,7 +911,6 @@ static int pmic_shim_probe(struct platform_device *pdev)
 					     "failed to create /proc/pmic/%s\n",
 					     pmic_nodes[i].name);
 		}
-		proc_set_user(entry, GLOBAL_ROOT_UID, KGIDT_INIT(PMIC_LOADER_UID));
 	}
 
 	platform_set_drvdata(pdev, s);
