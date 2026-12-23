@@ -146,7 +146,7 @@ int battery_get_bat_id(void)
 		}
 		// detect_cnt = 1;
 
-		pr_info("[%s]bat_id_adc_ch=%d, id_voltage=%d, bat_id=%d\n",
+		pr_debug("[%s]bat_id_adc_ch=%d, id_voltage=%d, bat_id=%d\n",
 			__FUNCTION__, bat_id_get_adc_num(), id_voltage, id);
 	}
 
