@@ -482,17 +482,17 @@ void sdiohal_resume_check(void)
 	long ret = -1;
 	bool show = false;
 
+	/* The chip may signal a packet while the system is going to sleep. */
 	if (!atomic_read(&p_data->flag_resume)) {
 		show = true;
-		pr_err("Operate SDIO bus after suspend");
-		dump_stack();
+		pr_debug("bus used while suspended, waiting for the resume\n");
 	}
 	ret = wait_event_killable_timeout(p_data->resume_waitq, atomic_read(&p_data->flag_resume),
 			msecs_to_jiffies(SDIOHAL_RESUME_TIMEOUT));
 	WARN(!ret, "timeout(%lu s) for system resume", SDIOHAL_RESUME_TIMEOUT / MSEC_PER_SEC);
 
 	if (show)
-		pr_info("resume time:%ums\n", SDIOHAL_RESUME_TIMEOUT - jiffies_to_msecs(ret));
+		pr_debug("resume time:%ums\n", SDIOHAL_RESUME_TIMEOUT - jiffies_to_msecs(ret));
 }
 
 void sdiohal_op_enter(void)
