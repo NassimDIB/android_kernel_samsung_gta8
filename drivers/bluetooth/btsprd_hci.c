@@ -276,6 +276,26 @@ err:
 	return PTR_ERR(skb);
 }
 
+/*
+ * The chip reports that its BT thread is gone only after this command, and
+ * stop_marlin() waits 30 s for that report with the power lock held.
+ */
+static int btsprdsdio_shutdown(struct hci_dev *hdev)
+{
+	static const u8 disable_cmd[] = { 0, 0, 0 };
+	struct sk_buff *skb;
+
+	skb = __hci_cmd_sync(hdev, 0xfca1, sizeof(disable_cmd), disable_cmd,
+			     HCI_CMD_TIMEOUT);
+	if (IS_ERR(skb)) {
+		bt_dev_err(hdev, "disable command failed (%ld)", PTR_ERR(skb));
+		return PTR_ERR(skb);
+	}
+	kfree_skb(skb);
+
+	return 0;
+}
+
 static struct mchn_ops_t bt_rx_ops = {
 	.channel = BT_RX_CHANNEL,
 	.hif_type = HW_TYPE_SDIO,
@@ -441,6 +461,7 @@ static int btsprdsdio_probe(struct platform_device *pdev)
 	hdev->bus = HCI_SDIO;
 	hdev->open = btsprdsdio_open;
 	hdev->close = btsprdsdio_close;
+	hdev->shutdown = btsprdsdio_shutdown;
 	hdev->send = btsprdsdio_send;
 	hdev->set_bdaddr = btsprdsdio_set_bdaddr;
 
