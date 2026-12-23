@@ -2061,8 +2061,28 @@ static void gta8_mmc_diag(struct mmc_host *host, const char *when)
 		pr_err("%s: diag card_busy=%d\n", mmc_hostname(host),
 		       host->ops->card_busy(host));
 }
+
+/* Bring-up diagnostic: the core retries a failed request without a message. */
+static void gta8_mmc_diag_req(struct mmc_queue_req *mqrq, struct request *req,
+			      int err, u32 status)
+{
+	struct mmc_blk_request *brq = &mqrq->brq;
+
+	pr_err_ratelimited("%s: diag request failed: %s sector=%llu blocks=%u retries=%d sbc=%d cmd=%d/%08x data=%d stop=%d/%08x status=%d/%08x\n",
+			   req->q->disk->disk_name,
+			   rq_data_dir(req) == READ ? "read" : "write",
+			   (unsigned long long)blk_rq_pos(req),
+			   brq->data.blocks, mqrq->retries, brq->sbc.error,
+			   brq->cmd.error, brq->cmd.resp[0], brq->data.error,
+			   brq->stop.error, brq->stop.resp[0], err, status);
+}
 #else
 static inline void gta8_mmc_diag(struct mmc_host *host, const char *when)
+{
+}
+
+static inline void gta8_mmc_diag_req(struct mmc_queue_req *mqrq,
+				     struct request *req, int err, u32 status)
 {
 }
 #endif
@@ -2085,6 +2105,7 @@ static void mmc_blk_mq_rw_recovery(struct mmc_queue *mq, struct request *req)
 	err = __mmc_send_status(card, &status, 0);
 	if (err || mmc_blk_status_error(req, status))
 		brq->data.bytes_xfered = 0;
+	gta8_mmc_diag_req(mqrq, req, err, err ? 0 : status);
 
 	mmc_retune_release(card->host);
 
