@@ -694,5 +694,14 @@ config GTA8_CAMPROBE
 	  Powers each image sensor at boot, scans its I2C bus, logs the
 	  chip-ID registers and powers the sensor off again.
 
+config SEC_GRDM
+	bool "Samsung Guardian secure element power switch"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on REGULATOR && OF
+	help
+	  Provides /dev/grdm, which keeps the supply of the secure element
+	  on while it is open. The Keymaster service of the Samsung Galaxy
+	  Tab A8 needs it; the chip itself is driven by the secure world.
+
 source "drivers/misc/sprd_camera/Kconfig"
 endmenu
