@@ -75,7 +75,7 @@
 #define SDHCI_SPRD_PHY_DLL_CLK		52000000
 
 #define SDHCI_SPRD_MAX_RANGE		0xff
-#define SDHCI_SPRD_DATA_IDLE_US		100
+#define SDHCI_SPRD_IDLE_US		100
 #define SDHCI_SPRD_CMD_DLY_MASK		GENMASK(15, 8)
 #define SDHCI_SPRD_POSRD_DLY_MASK	GENMASK(23, 16)
 #define SDHCI_SPRD_CPST_EN		GENMASK(27, 24)
@@ -449,19 +449,27 @@ static void sdhci_sprd_set_power(struct sdhci_host *host, unsigned char mode,
  */
 static void sdhci_sprd_reset(struct sdhci_host *host, u8 mask)
 {
+	u32 busy = SDHCI_DATA_INHIBIT;
+	u32 ints = SDHCI_INT_DATA_END | SDHCI_INT_DATA_TIMEOUT |
+		   SDHCI_INT_DATA_CRC | SDHCI_INT_DATA_END_BIT;
 	u32 state;
 
 	if (!(mask & SDHCI_RESET_ALL)) {
-		read_poll_timeout_atomic(sdhci_readl, state,
-					 !(state & SDHCI_DATA_INHIBIT),
-					 1, SDHCI_SPRD_DATA_IDLE_US, false,
+		if (mask & SDHCI_RESET_CMD) {
+			busy |= SDHCI_CMD_INHIBIT;
+			ints |= SDHCI_INT_RESPONSE;
+		}
+		read_poll_timeout_atomic(sdhci_readl, state, !(state & busy),
+					 1, SDHCI_SPRD_IDLE_US, false,
 					 host, SDHCI_PRESENT_STATE);
-		sdhci_writel(host, SDHCI_INT_DATA_END | SDHCI_INT_DATA_TIMEOUT |
-			     SDHCI_INT_DATA_CRC | SDHCI_INT_DATA_END_BIT,
-			     SDHCI_INT_STATUS);
+		sdhci_writel(host, ints, SDHCI_INT_STATUS);
 	}
 
 	sdhci_reset(host, mask);
+
+	/* a command that timed out may complete while the reset is running */
+	if (mask & SDHCI_RESET_CMD)
+		sdhci_writel(host, SDHCI_INT_RESPONSE, SDHCI_INT_STATUS);
 }
 
 static const struct sdhci_ops sdhci_sprd_ops = {
