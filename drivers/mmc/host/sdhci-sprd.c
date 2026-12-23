@@ -76,6 +76,7 @@
 
 #define SDHCI_SPRD_MAX_RANGE		0xff
 #define SDHCI_SPRD_IDLE_US		100
+#define SDHCI_SPRD_TUNING_IDLE_US	2000
 #define SDHCI_SPRD_CMD_DLY_MASK		GENMASK(15, 8)
 #define SDHCI_SPRD_POSRD_DLY_MASK	GENMASK(23, 16)
 #define SDHCI_SPRD_CPST_EN		GENMASK(27, 24)
@@ -91,6 +92,7 @@ struct sdhci_sprd_host {
 	u32 base_rate;
 	int flags; /* backup of host attribute */
 	u32 phy_delay[MMC_TIMING_MMC_HS400 + 2];
+	bool tuning;
 };
 
 enum sdhci_sprd_tuning_type {
@@ -449,10 +451,22 @@ static void sdhci_sprd_set_power(struct sdhci_host *host, unsigned char mode,
  */
 static void sdhci_sprd_reset(struct sdhci_host *host, u8 mask)
 {
+	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
 	u32 busy = SDHCI_DATA_INHIBIT;
 	u32 ints = SDHCI_INT_DATA_END | SDHCI_INT_DATA_TIMEOUT |
 		   SDHCI_INT_DATA_CRC | SDHCI_INT_DATA_END_BIT;
 	u32 state;
+
+	/*
+	 * The tuning fails on purpose with some delays. The card still answers
+	 * then, and the next command would be illegal until it is done.
+	 */
+	if (sprd_host->tuning && !(mask & SDHCI_RESET_ALL))
+		read_poll_timeout_atomic(sdhci_readl, state,
+					 !(state & SDHCI_DOING_READ) &&
+					 (state & SDHCI_DATA_LVL_MASK) == SDHCI_DATA_LVL_MASK,
+					 1, SDHCI_SPRD_TUNING_IDLE_US, false,
+					 host, SDHCI_PRESENT_STATE);
 
 	if (!(mask & SDHCI_RESET_ALL)) {
 		if (mask & SDHCI_RESET_CMD) {
@@ -688,6 +702,7 @@ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
 	}
 
 	dll_dly = p[mmc->ios.timing];
+	sprd_host->tuning = true;
 
 	for (i = 0; i <= SDHCI_SPRD_MAX_RANGE; i++) {
 		if (type == SDHCI_SPRD_TUNING_SD_HS_CMD ||
@@ -710,6 +725,8 @@ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
 		else
 			value[i] = !mmc_send_tuning(mmc, opcode, NULL);
 	}
+
+	sprd_host->tuning = false;
 
 	best_clk_sample = sdhci_sprd_get_best_clk_sample(mmc, value);
 	if (best_clk_sample < 0) {
