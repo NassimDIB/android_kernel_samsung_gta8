@@ -14,6 +14,8 @@ struct sprd_pmu_domain_data {
 	const char *name;
 	u16 caps;
 	u32 pd_cfg_offs;
+	u32 state_offs;
+	u32 state_mask;
 	u32 force_deep_sleep_offs;
 	u32 force_deep_sleep_mask;
 };

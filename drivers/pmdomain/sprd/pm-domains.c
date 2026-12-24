@@ -6,7 +6,9 @@
  * Copyright (c) 2020 Collabora Ltd.
  */
 
+#include <linux/bitops.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/mfd/syscon.h>
@@ -15,7 +17,6 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/regmap.h>
-#include <linux/sched.h>
 
 #include "ums512-pm-domains.h"
 #include "ums9230-pm-domains.h"
@@ -45,13 +46,54 @@ static bool sprd_pd_force_only = true;
 module_param_named(force_only, sprd_pd_force_only, bool, 0644);
 MODULE_PARM_DESC(force_only, "Power domains off by FORCE_SHUTDOWN alone (vendor sequence)");
 
+#define SPRD_PMU_STATE_ON		0x0
+#define SPRD_PMU_STATE_OFF		0x7
+#define SPRD_PMU_STATE_POLL_US		300
+#define SPRD_PMU_STATE_POLL_MAX		160
+
+/*
+ * Wait for the power state machine like the vendor kernel: the state only
+ * counts once three reads in a row agree. Domains without a known state field
+ * get a fixed delay.
+ */
+static void sprd_pmu_wait_state(struct sprd_pmu_domain *pd, u32 target)
+{
+	const struct sprd_pmu_domain_data *data = pd->data;
+	struct sprd_pmu *pmu = pd->pmu;
+	u32 val[3] = { };
+	int i, j;
+
+	if (!data->state_mask) {
+		msleep(50);
+		return;
+	}
+
+	target <<= __ffs(data->state_mask);
+
+	for (i = 0; i < SPRD_PMU_STATE_POLL_MAX; i++) {
+		usleep_range(SPRD_PMU_STATE_POLL_US, SPRD_PMU_STATE_POLL_US + 50);
+
+		for (j = 0; j < ARRAY_SIZE(val); j++) {
+			if (regmap_read(pmu->base, data->state_offs, &val[j]))
+				break;
+			if ((val[j] & data->state_mask) != target)
+				break;
+		}
+
+		if (j == ARRAY_SIZE(val))
+			return;
+	}
+
+	dev_warn(pmu->dev, "%s: state %#x instead of %#x\n", data->name,
+		 val[0] & data->state_mask, target);
+}
+
 static int sprd_pmu_power_on(struct generic_pm_domain *genpd)
 {
 	struct sprd_pmu_domain *pd = to_sprd_pmu_domain(genpd);
 	struct sprd_pmu *pmu = pd->pmu;
 	int ret;
 
-	dev_info(pmu->dev, "power on %s (%s)\n", genpd->name, current->comm);
 	ret = clk_bulk_prepare_enable(pd->num_clks, pd->clks);
 	if (ret)
 		return ret;
@@ -64,7 +106,7 @@ static int sprd_pmu_power_on(struct generic_pm_domain *genpd)
 		regmap_write(pmu->base, pd->data->force_deep_sleep_offs + 0x2000,
 			     pd->data->force_deep_sleep_mask);
 
-	msleep(50);
+	sprd_pmu_wait_state(pd, SPRD_PMU_STATE_ON);
 
 	return 0;
 }
@@ -74,7 +116,6 @@ static int sprd_pmu_power_off(struct generic_pm_domain *genpd)
 	struct sprd_pmu_domain *pd = to_sprd_pmu_domain(genpd);
 	struct sprd_pmu *pmu = pd->pmu;
 
-	dev_info(pmu->dev, "power off %s (%s)\n", genpd->name, current->comm);
 	if (pd->data->force_deep_sleep_offs)
 		regmap_write(pmu->base, pd->data->force_deep_sleep_offs + 0x1000,
 			     pd->data->force_deep_sleep_mask);
@@ -97,7 +138,7 @@ static int sprd_pmu_power_off(struct generic_pm_domain *genpd)
 		}
 	}
 
-	msleep(50);
+	sprd_pmu_wait_state(pd, SPRD_PMU_STATE_OFF);
 
 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
 
