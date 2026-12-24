@@ -95,7 +95,8 @@ static struct sprd_iommu_domain *to_sprd_domain(struct iommu_domain *dom)
 static inline void
 sprd_iommu_write(struct sprd_iommu_device *sdev, unsigned int reg, u32 val)
 {
-	writel_relaxed(val, sdev->base + reg);
+	/* The page table has to reach the memory before it is loaded again. */
+	writel(val, sdev->base + reg);
 }
 
 static inline u32
