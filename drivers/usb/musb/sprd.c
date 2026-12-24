@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/extcon.h>
 #include <linux/mutex.h>
@@ -33,6 +34,7 @@ struct sprd_glue {
 	struct extcon_dev *edev;
 	struct notifier_block extcon_nb;
 	struct work_struct extcon_work;
+	struct wakeup_source *wake_lock;
 
 	/*
 	 * Charger detection of the vendor glue. All of it is unused unless
@@ -327,9 +329,23 @@ out:
 	return ret;
 }
 
+/*
+ * Like the vendor glue, stay awake while the controller runs: suspending would
+ * drop the link under adb or a file transfer. A charger leaves it stopped.
+ */
 static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
 {
-	return sprd_musb_cable_set(usb_role_switch_get_drvdata(sw), role);
+	struct sprd_glue *glue = usb_role_switch_get_drvdata(sw);
+	int ret;
+
+	ret = sprd_musb_cable_set(glue, role);
+
+	if (glue->role != USB_ROLE_NONE)
+		__pm_stay_awake(glue->wake_lock);
+	else
+		__pm_relax(glue->wake_lock);
+
+	return ret;
 }
 
 static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
@@ -674,9 +690,13 @@ static int sprd_musb_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, glue);
 
+	glue->wake_lock = wakeup_source_register(dev, "musb-sprd");
+	if (!glue->wake_lock)
+		return -ENOMEM;
+
 	ret = clk_prepare_enable(glue->clk);
 	if (ret)
-		return ret;
+		goto err_clk;
 
 	pinfo = sprd_dev_info;
 	pinfo.parent = dev;
@@ -698,6 +718,8 @@ static int sprd_musb_probe(struct platform_device *pdev)
 
 err_device_register:
 	clk_disable_unprepare(glue->clk);
+err_clk:
+	wakeup_source_unregister(glue->wake_lock);
 
 	return ret;
 }
@@ -707,6 +729,7 @@ static void sprd_musb_remove(struct platform_device *pdev)
 	struct sprd_glue *glue = platform_get_drvdata(pdev);
 
 	platform_device_unregister(glue->musb_pdev);
+	wakeup_source_unregister(glue->wake_lock);
 }
 
 /*
