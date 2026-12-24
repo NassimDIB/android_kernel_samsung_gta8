@@ -156,7 +156,11 @@ static inline void sdhci_sprd_writew(struct sdhci_host *host, u16 val, int reg)
 	if (unlikely(reg == SDHCI_BLOCK_COUNT))
 		return;
 
-	writew_relaxed(val, host->ioaddr + reg);
+	/*
+	 * Writing SDHCI_COMMAND starts the transfer: the ADMA descriptors must
+	 * be in memory before, or the controller reuses the previous ones.
+	 */
+	writew(val, host->ioaddr + reg);
 }
 
 static inline void sdhci_sprd_writeb(struct sdhci_host *host, u8 val, int reg)
