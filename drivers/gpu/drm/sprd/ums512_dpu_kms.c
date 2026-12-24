@@ -1128,6 +1128,9 @@ static void dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 		dpu->off_level_used = 0;
 	}
 
+	/* Drop the bootloader logo, latched together with the first planes. */
+	lay_wr(dpu, 0, REG_LAY_CTRL, 0);
+
 	writel(readl(dpu->base + REG_DPU_CTRL) | DPU_CTRL_RUN,
 	       dpu->base + REG_DPU_CTRL);
 	dpu_int_update(dpu, INT_UPDATE_DONE | INT_ERR, 0);
@@ -1729,10 +1732,15 @@ static int dpu_probe(struct platform_device *pdev)
 	if (dpu->mmu) {
 		u32 cfg = readl(dpu->mmu + VAU_CFG);
 
-		if (cfg & VAU_EN)
+		/*
+		 * Layer 0 still shows the bootloader logo from reserved memory.
+		 * Keep it until the first commit, unless its address needs the
+		 * IOMMU that is about to be bypassed.
+		 */
+		if (cfg & VAU_EN) {
 			drm_info(drm, "display IOMMU was enabled by bootloader, bypassing\n");
-		/* Layer 0 still points at the splash; disable it with the IOMMU. */
-		lay_wr(dpu, 0, REG_LAY_CTRL, 0);
+			lay_wr(dpu, 0, REG_LAY_CTRL, 0);
+		}
 		dpu_latch(dpu);
 		writel(cfg & ~(VAU_EN | VAU_GATE_EN), dpu->mmu + VAU_CFG);
 	}
