@@ -48,7 +48,7 @@
 		 * and bootargs_ext, and refuses to pass a command line when
 		 * bootargs is missing.
 		 */
-		bootargs = "console=ttyS1,115200n8 loglevel=1 init=/init root=/dev/ram0 rw printk.devkmsg=on androidboot.boot_devices=soc/soc:apb@70000000/71400000.mmc swiotlb=1 androidboot.init_fatal_panic=true cma=512M firmware_class.path=/vendor/firmware";
+		bootargs = "console=ttyS1,115200n8 loglevel=1 init=/init root=/dev/ram0 rw printk.devkmsg=on androidboot.boot_devices=soc/soc:apb@70000000/71400000.mmc swiotlb=1 androidboot.init_fatal_panic=true cma=512M firmware_class.path=/vendor/firmware sprd_sc27xx_spi.fgu_ro=0";
 		bootargs_ext = "androidboot.hardware=ums512_25c10 androidboot.dtbo_idx=0";
 	};
 
