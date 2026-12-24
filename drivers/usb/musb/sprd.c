@@ -233,6 +233,18 @@ static void sprd_musb_switch_dpdm_to_usb(struct sprd_glue *glue, bool enable)
 }
 
 /*
+ * Like the vendor glue, stay awake while the controller runs: suspending would
+ * drop the link under adb or a file transfer. A charger leaves it stopped.
+ */
+static void sprd_musb_update_wake_lock(struct sprd_glue *glue)
+{
+	if (glue->role != USB_ROLE_NONE)
+		__pm_stay_awake(glue->wake_lock);
+	else
+		__pm_relax(glue->wake_lock);
+}
+
+/*
  * Cable handling of the vendor glue's work, around the role switching of
  * this glue: a cable in device role only gets the controller when the
  * charger detection finds a host on the other end (SDP or CDP), otherwise
@@ -246,8 +258,11 @@ static int sprd_musb_cable_set(struct sprd_glue *glue, enum usb_role role)
 	bool charging;
 	int ret = 0;
 
-	if (!usb_phy)
-		return sprd_otg_switch_set(glue, role);
+	if (!usb_phy) {
+		ret = sprd_otg_switch_set(glue, role);
+		sprd_musb_update_wake_lock(glue);
+		return ret;
+	}
 
 	mutex_lock(&glue->cable_lock);
 
@@ -324,28 +339,15 @@ static int sprd_musb_cable_set(struct sprd_glue *glue, enum usb_role role)
 	ret = sprd_otg_switch_set(glue, role);
 
 out:
+	sprd_musb_update_wake_lock(glue);
 	mutex_unlock(&glue->cable_lock);
 
 	return ret;
 }
 
-/*
- * Like the vendor glue, stay awake while the controller runs: suspending would
- * drop the link under adb or a file transfer. A charger leaves it stopped.
- */
 static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
 {
-	struct sprd_glue *glue = usb_role_switch_get_drvdata(sw);
-	int ret;
-
-	ret = sprd_musb_cable_set(glue, role);
-
-	if (glue->role != USB_ROLE_NONE)
-		__pm_stay_awake(glue->wake_lock);
-	else
-		__pm_relax(glue->wake_lock);
-
-	return ret;
+	return sprd_musb_cable_set(usb_role_switch_get_drvdata(sw), role);
 }
 
 static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
