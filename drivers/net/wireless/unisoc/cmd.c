@@ -443,10 +443,8 @@ int sc23xx_cmd_connect(struct sc23xx_vif *vif, struct cfg80211_connect_params *s
 {
 	struct sc23xx_req_connect *req;
 	struct sk_buff *skb;
+	int old_state;
 	int ret;
-
-	if (vif->state == SC23XX_STATE_CONNECTED)
-		return -EALREADY;
 
 	if (sme->key_len) {
 		struct key_params params = {
@@ -532,13 +530,19 @@ int sc23xx_cmd_connect(struct sc23xx_vif *vif, struct cfg80211_connect_params *s
 		req->ssid_len = sme->ssid_len;
 	}
 
-	ret = sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
-	if (ret)
-		return ret;
-
+	/*
+	 * This is also how user space moves to another access point of the same
+	 * network: the firmware leaves the current one by itself. The state has
+	 * to be set first because the event may come before the response.
+	 */
+	old_state = vif->state;
 	vif->state = SC23XX_STATE_CONNECTING;
 
-	return 0;
+	ret = sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+	if (ret)
+		vif->state = old_state;
+
+	return ret;
 }
 
 int sc23xx_cmd_disconnect(struct sc23xx_vif *vif, u16 reason_code)
