@@ -926,7 +926,11 @@ int init_wcn_sysfs(void)
 		sysfs_info.armlog_status = 0;
 #else
 		atomic_set(&sysfs_info.is_reset, 0x0);
-		sysfs_info.armlog_status = 1;
+		/*
+		 * The firmware log goes over the same SDIO interrupt as the
+		 * received packets and wakes the host up: only on request.
+		 */
+		sysfs_info.armlog_status = 0;
 #endif
 
 	return 0;

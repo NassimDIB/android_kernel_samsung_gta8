@@ -1310,12 +1310,12 @@ static int sdiohal_probe(struct sdio_func *func,
 	}
 
 	/*
-	 * Wake-capable but disabled by default, so RX traffic cannot pull the
-	 * device out of deep sleep unless userspace opts in via
-	 * /sys/bus/sdio/devices/.../power/wakeup.
+	 * A wakeup source by default, as in the vendor driver: with a packet
+	 * pending the CP does not go back to sleep until the host has read it,
+	 * and draws far more over a whole suspend than the short wakeups cost.
+	 * Userspace can opt out via /sys/bus/sdio/devices/.../power/wakeup.
 	 */
-	device_set_wakeup_capable(&func->dev, true);
-	device_wakeup_disable(&func->dev);
+	device_init_wakeup(&func->dev, true);
 
 	sdiohal_order_clients(func, true);
 
