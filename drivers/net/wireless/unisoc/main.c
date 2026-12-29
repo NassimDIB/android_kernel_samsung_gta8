@@ -785,7 +785,7 @@ void sc23xx_unregister_device(struct sc23xx_dev *sdev)
 {
 	struct sc23xx_vif *vif;
 	struct sc23xx_sta *sta;
-	int i, tid;
+	int i;
 
 	unregister_inetaddr_notifier(&sdev->inetaddr_nb);
 
@@ -807,11 +807,7 @@ void sc23xx_unregister_device(struct sc23xx_dev *sdev)
 	spin_lock_irq(&sdev->sta_lock);
 	for (i = 0; i < SC23XX_STA_IDX_NUM; i++) {
 		sta = &sdev->sta[i];
-		for (tid = 0; tid < SC23XX_MAX_TID_NUM; tid++) {
-			kfree(sta->r[tid].buf);
-			sta->r[tid].buf = NULL;
-			timer_shutdown(&sta->r[tid].timer);
-		}
+		sc23xx_reorder_purge(sta);
 	}
 	spin_unlock_irq(&sdev->sta_lock);
 

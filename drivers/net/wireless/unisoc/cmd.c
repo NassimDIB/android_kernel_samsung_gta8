@@ -1517,6 +1517,12 @@ static void sc23xx_handle_ba_mgmt(struct sc23xx_dev *sdev, struct sk_buff *skb)
 	case SC23XX_DELBA_REQ:
 		sc23xx_rx_delba_req(sdev, hdr->sta_lut_index, hdr->tid);
 		break;
+	case SC23XX_BAR:
+	case SC23XX_FILTER:
+		sc23xx_rx_ba_skip(sdev, hdr->sta_lut_index, hdr->tid,
+				  le16_to_cpu(hdr->win.start),
+				  hdr->type == SC23XX_FILTER);
+		break;
 	case SC23XX_DELTXBA:
 		wiphy_dbg(sdev->wiphy, "tx delba for sta %d\n",
 			  hdr->sta_lut_index);
@@ -1562,6 +1568,7 @@ static void sc23xx_handle_sta_lut_index(struct sc23xx_dev *sdev, struct sk_buff 
 	} else {
 		sta->valid = false;
 		sta->ht_enabled = false;
+		sc23xx_reorder_purge(sta);
 	}
 	spin_unlock_irq(&sdev->sta_lock);
 

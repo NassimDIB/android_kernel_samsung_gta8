@@ -24,144 +24,190 @@
  * runs the NET_RX softirq inline, which can re-enter sc23xx_start_xmit() ->
  * sc23xx_tx_prepare() and take sta_lock again on the same thread.
  */
-static void reorder_buf_advance(struct sc23xx_reorder_data *r,
-				unsigned int count, bool force,
-				struct sk_buff_head *deliver)
+static void reorder_deliver(struct sc23xx_dev *sdev,
+			    struct sk_buff_head *deliver)
 {
-	struct list_head *head;
 	struct sk_buff *skb;
-	struct sc23xx_rx_data_hdr *hdr;
 
-	while (count--) {
-		bool last_msdu = false;
-
-		r->seq_start = (r->seq_start + 1) & SC23XX_SEQ_NUM_MASK;
-		r->buf_pos = (r->buf_pos + 1) % r->win_size;
-		head = &r->buf[r->buf_pos];
-
-		while (!list_empty(head)) {
-			skb = list_first_entry(head, struct sk_buff, list);
-			skb_list_del_init(skb);
-			if (last_msdu) {
-				wiphy_dbg(r->sdev->wiphy,
-					  "dropping duplicate frame 0x%03x\n",
-					  r->seq_start);
-				dev_kfree_skb_any(skb);
-			} else {
-				hdr = (void *)skb->data;
-				last_msdu = le16_get_bits(hdr->flags_0,
-							  SC23XX_RX_LAST_MSDU);
-				__skb_queue_tail(deliver, skb);
-			}
-		}
-
-		if (!last_msdu && !force)
-			break;
-	}
+	while ((skb = __skb_dequeue(deliver)))
+		sc23xx_rx_now(sdev, skb);
 }
 
+static u16 reorder_offset(struct sc23xx_reorder_data *r, u16 seq_num)
+{
+	return (seq_num - r->seq_start) & SC23XX_SEQ_NUM_MASK;
+}
+
+static bool reorder_slot_used(struct sc23xx_reorder_slot *slot)
+{
+	return slot->complete || !list_empty(&slot->frames);
+}
+
+/* Release whatever the first slot holds and move the window by one. */
+static void reorder_release_head(struct sc23xx_reorder_data *r,
+				 struct sk_buff_head *deliver)
+{
+	struct sc23xx_reorder_slot *slot = &r->buf[r->buf_pos];
+	struct sk_buff *skb, *tmp;
+
+	if (reorder_slot_used(slot))
+		r->used--;
+
+	list_for_each_entry_safe(skb, tmp, &slot->frames, list) {
+		skb_list_del_init(skb);
+		__skb_queue_tail(deliver, skb);
+	}
+	slot->complete = false;
+
+	r->seq_start = (r->seq_start + 1) & SC23XX_SEQ_NUM_MASK;
+	r->buf_pos = (r->buf_pos + 1) % r->win_size;
+}
+
+static void reorder_release_complete(struct sc23xx_reorder_data *r,
+				     struct sk_buff_head *deliver)
+{
+	while (r->buf[r->buf_pos].complete)
+		reorder_release_head(r, deliver);
+}
+
+/* Give up on everything before @seq_num, then release what follows. */
+static void reorder_skip_to(struct sc23xx_reorder_data *r, u16 seq_num,
+			    struct sk_buff_head *deliver)
+{
+	u16 count = reorder_offset(r, seq_num);
+
+	if (count >= SC23XX_SEQ_HALF_RANGE)
+		return;
+
+	while (count-- && r->used)
+		reorder_release_head(r, deliver);
+
+	/* The buffer is empty if the loop ended early. */
+	if (!r->used)
+		r->seq_start = seq_num;
+
+	reorder_release_complete(r, deliver);
+}
+
+/*
+ * The timer runs from the moment the window got stuck. Frames that queue up
+ * behind the hole must not postpone it.
+ */
+static void reorder_update_timer(struct sc23xx_reorder_data *r, u16 old_start)
+{
+	if (!r->used)
+		timer_delete(&r->timer);
+	else if (!timer_pending(&r->timer) || r->seq_start != old_start)
+		mod_timer(&r->timer, jiffies + SC23XX_BA_TIMEOUT);
+}
+
+/* @skb is NULL for a frame that the firmware consumed by itself. */
 static void reorder_insert(struct sc23xx_reorder_data *r, struct sk_buff *skb,
 			   u16 seq_num, bool last_msdu,
 			   struct sk_buff_head *deliver)
 {
-	u16 offset;
+	struct sc23xx_reorder_slot *slot;
+	u16 offset, old_start;
 
 	if (r->seq_start == SC23XX_SEQ_INVALID) {
+		if (!skb)
+			return;
 		r->seq_start = (seq_num + !!last_msdu) & SC23XX_SEQ_NUM_MASK;
-		wiphy_dbg(r->sdev->wiphy, "receiving first frame\n");
 		__skb_queue_tail(deliver, skb);
 		return;
 	}
 
-	offset = (seq_num - r->seq_start) & SC23XX_SEQ_NUM_MASK;
-	if (offset >= SC23XX_SEQ_HALF_RANGE) {
-		wiphy_dbg(r->sdev->wiphy, "dropping old frame\n");
-		dev_kfree_skb_any(skb);
-		return;
-	}
+	old_start = r->seq_start;
 
-	/*
-	 * The reorder window covers offsets [0, win_size - 1]. A frame at
-	 * offset >= win_size is ahead of the window and forces it forward so
-	 * the new frame sits at the window tail: new head = seq - win_size + 1,
-	 * i.e. advance by (offset - win_size + 1), leaving offset = win_size - 1.
-	 * (The original `> win_size` / advance `offset - win_size` / clamp to
-	 * win_size under-advanced by one at the edge and then indexed
-	 * (buf_pos + win_size) % win_size == buf_pos, misfiling the frame into
-	 * the head slot and corrupting the window.)
-	 */
+	offset = reorder_offset(r, seq_num);
+	if (offset >= SC23XX_SEQ_HALF_RANGE)
+		goto drop;
+
+	/* A frame ahead of the window moves it so that it becomes the last. */
 	if (offset >= r->win_size) {
-		reorder_buf_advance(r, offset - r->win_size + 1, true, deliver);
-		offset = r->win_size - 1;
+		reorder_skip_to(r, (seq_num - r->win_size + 1) &
+				   SC23XX_SEQ_NUM_MASK, deliver);
+		offset = reorder_offset(r, seq_num);
 	}
 
-	if (seq_num == r->seq_start) {
-		__skb_queue_tail(deliver, skb);
-		if (last_msdu)
-			reorder_buf_advance(r, r->win_size, false, deliver);
-		mod_timer(&r->timer, jiffies + SC23XX_BA_TIMEOUT);
-	} else {
-		u16 idx = (r->buf_pos + offset) % r->win_size;
+	slot = &r->buf[(r->buf_pos + offset) % r->win_size];
+	if (slot->complete)
+		goto drop;
 
+	if (!reorder_slot_used(slot))
+		r->used++;
+	if (skb) {
 		INIT_LIST_HEAD(&skb->list);
-		list_add_tail(&skb->list, &r->buf[idx]);
-
-		/*
-		 * A buffered frame is a hole waiting to be filled. The timer is
-		 * the only thing that releases held frames when the missing
-		 * seq_start never arrives; arm it here too, not just on in-order
-		 * delivery. Without this, a hole that forms while no timer is
-		 * pending (e.g. right after the first frame, which delivers but
-		 * never armed a timer) strands the buffer forever -> silent RX
-		 * wedge, no "frames lost", zero throughput.
-		 */
-		mod_timer(&r->timer, jiffies + SC23XX_BA_TIMEOUT);
+		list_add_tail(&skb->list, &slot->frames);
 	}
+	slot->complete = last_msdu;
+
+	reorder_release_complete(r, deliver);
+	reorder_update_timer(r, old_start);
+	return;
+
+drop:
+	wiphy_dbg(r->sdev->wiphy, "dropping old or duplicate frame 0x%03x\n",
+		  seq_num);
+	dev_kfree_skb_any(skb);
 }
 
 static void reorder_timeout(struct timer_list *t)
 {
 	struct sc23xx_reorder_data *r = timer_container_of(r, t, timer);
+	struct sc23xx_dev *sdev = r->sdev;
 	struct sk_buff_head deliver;
-	struct sk_buff *skb;
-	unsigned int count;
+	u16 old_start;
 
 	__skb_queue_head_init(&deliver);
 
-	spin_lock_irq(&r->sdev->sta_lock);
+	spin_lock_irq(&sdev->sta_lock);
 
-	if (!r->buf)
+	/* The session may be gone, or the window may have moved meanwhile. */
+	if (!r->buf || !r->used || timer_pending(&r->timer))
 		goto out;
 
-	/* Drop all frames in the buffer, keeping the free space at the end. */
-	count = r->win_size;
-	while (count && list_empty(&r->buf[(r->buf_pos + count) % r->win_size]))
-		count--;
+	wiphy_dbg(sdev->wiphy, "timeout, RX frame 0x%03x lost\n",
+		  r->seq_start);
 
-	/* If the whole buffer is empty, nothing needs to be done. */
-	if (!count)
-		goto out;
-
-	wiphy_warn(r->sdev->wiphy, "timeout, some RX frames lost\n");
-	reorder_buf_advance(r, count, true, &deliver);
-
-	/*
-	 * The force-advance above stops on the highest buffered frame's slot, so
-	 * seq_start ends up equal to the last delivered seq, not one past it.
-	 * Step over it into the (now empty) next slot so the next in-sequence
-	 * frame is treated as in-order. The force=false pass does exactly one
-	 * iteration here and breaks on the empty slot. Without this, seq_start
-	 * stays one behind forever: every subsequent frame lands at offset 1,
-	 * gets buffered, and is only released by the next 100ms timeout ->
-	 * permanent ~100ms RX latency and a "frames lost" warning per packet.
-	 */
-	reorder_buf_advance(r, r->win_size, false, &deliver);
+	old_start = r->seq_start;
+	while (!reorder_slot_used(&r->buf[r->buf_pos]))
+		reorder_release_head(r, &deliver);
+	/* This also gives up on the missing part of an incomplete A-MSDU. */
+	reorder_release_head(r, &deliver);
+	reorder_release_complete(r, &deliver);
+	reorder_update_timer(r, old_start);
 
 out:
-	spin_unlock_irq(&r->sdev->sta_lock);
+	spin_unlock_irq(&sdev->sta_lock);
 
-	while ((skb = __skb_dequeue(&deliver)))
-		sc23xx_rx_now(r->sdev, skb);
+	reorder_deliver(sdev, &deliver);
+}
+
+/* End a session and release its frames. Called with sta_lock held. */
+static void reorder_stop(struct sc23xx_reorder_data *r,
+			 struct sk_buff_head *deliver)
+{
+	if (!r->buf)
+		return;
+
+	while (r->used)
+		reorder_release_head(r, deliver);
+	timer_shutdown(&r->timer);
+	kfree(r->buf);
+	r->buf = NULL;
+}
+
+/* Forget the sessions of a station that left. Called with sta_lock held. */
+void sc23xx_reorder_purge(struct sc23xx_sta *sta)
+{
+	struct sk_buff_head frames;
+	int tid;
+
+	__skb_queue_head_init(&frames);
+	for (tid = 0; tid < SC23XX_MAX_TID_NUM; tid++)
+		reorder_stop(&sta->r[tid], &frames);
+	__skb_queue_purge(&frames);
 }
 
 void sc23xx_rx_reorder(struct sc23xx_dev *sdev, struct sk_buff *skb)
@@ -236,8 +282,7 @@ void sc23xx_rx_reorder(struct sc23xx_dev *sdev, struct sk_buff *skb)
 
 	spin_unlock_irqrestore(&sdev->sta_lock, flags);
 
-	while ((skb = __skb_dequeue(&deliver)))
-		sc23xx_rx_now(sdev, skb);
+	reorder_deliver(sdev, &deliver);
 
 	return;
 
@@ -253,7 +298,8 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 			 u16 win_start, u16 win_size)
 {
 	struct sc23xx_reorder_data *r;
-	struct list_head *reorder_buf;
+	struct sc23xx_reorder_slot *reorder_buf;
+	struct sk_buff_head deliver;
 	struct sc23xx_sta *sta;
 	int i, ret;
 
@@ -278,19 +324,21 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 		return;
 	}
 
-	reorder_buf = kcalloc(win_size, sizeof(struct list_head), GFP_KERNEL);
+	reorder_buf = kcalloc(win_size, sizeof(*reorder_buf), GFP_KERNEL);
 	if (!reorder_buf)
 		return;
 
 	for (i = 0; i < win_size; i++)
-		INIT_LIST_HEAD(&reorder_buf[i]);
+		INIT_LIST_HEAD(&reorder_buf[i].frames);
+
+	__skb_queue_head_init(&deliver);
 
 	spin_lock_irq(&sdev->sta_lock);
 
 	sta = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN];
 	if (sta->valid) {
 		r = &sta->r[tid];
-		kfree(r->buf);
+		reorder_stop(r, &deliver);
 
 		/* The firmware provides a starting sequence number in
 		 * win_start, but we cannot use it because this function runs
@@ -300,10 +348,10 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 		 */
 		r->seq_start = SC23XX_SEQ_INVALID;
 		r->win_size = win_size;
+		r->buf_pos = 0;
+		r->used = 0;
 		r->sdev = sdev;
-
-		if (!r->buf)
-			timer_setup(&r->timer, reorder_timeout, 0);
+		timer_setup(&r->timer, reorder_timeout, 0);
 		r->buf = reorder_buf;
 	} else {
 		wiphy_err(sdev->wiphy, "addba for unknown sta %d\n",
@@ -315,6 +363,8 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 
 	spin_unlock_irq(&sdev->sta_lock);
 
+	reorder_deliver(sdev, &deliver);
+
 	ret = sc23xx_cmd_addba_rsp(sdev, sta, tid);
 	if (ret)
 		wiphy_err(sdev->wiphy, "failed to send addba rsp: %d\n", ret);
@@ -322,14 +372,52 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 
 void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid)
 {
-	struct sc23xx_sta *sta;
+	struct sk_buff_head deliver;
 
 	wiphy_dbg(sdev->wiphy, "rx delba: sta %d tid %d\n", sta_lut_idx, tid);
 
+	if (tid >= SC23XX_MAX_TID_NUM)
+		return;
+
+	__skb_queue_head_init(&deliver);
+
 	spin_lock_irq(&sdev->sta_lock);
-	sta = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN];
-	kfree(sta->r[tid].buf);
-	sta->r[tid].buf = NULL;
-	timer_shutdown(&sta->r[tid].timer);
+	reorder_stop(&sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN].r[tid],
+		     &deliver);
 	spin_unlock_irq(&sdev->sta_lock);
+
+	reorder_deliver(sdev, &deliver);
+}
+
+/*
+ * The firmware reports the frames that the host will never get: the sender
+ * gave up on everything before @seq_num (block-ack request), or the firmware
+ * consumed the frame @seq_num by itself (@filtered). Without this, each of
+ * them leaves a hole that only the timeout closes.
+ */
+void sc23xx_rx_ba_skip(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
+		       u16 seq_num, bool filtered)
+{
+	struct sc23xx_reorder_data *r;
+	struct sk_buff_head deliver;
+	u16 old_start;
+
+	if (tid >= SC23XX_MAX_TID_NUM)
+		return;
+
+	seq_num &= SC23XX_SEQ_NUM_MASK;
+	__skb_queue_head_init(&deliver);
+
+	spin_lock_irq(&sdev->sta_lock);
+	r = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN].r[tid];
+	if (r->buf && filtered) {
+		reorder_insert(r, NULL, seq_num, true, &deliver);
+	} else if (r->buf && r->seq_start != SC23XX_SEQ_INVALID) {
+		old_start = r->seq_start;
+		reorder_skip_to(r, seq_num, &deliver);
+		reorder_update_timer(r, old_start);
+	}
+	spin_unlock_irq(&sdev->sta_lock);
+
+	reorder_deliver(sdev, &deliver);
 }

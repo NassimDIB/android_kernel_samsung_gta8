@@ -12,6 +12,9 @@ void sc23xx_rx_reorder(struct sc23xx_dev *sdev, struct sk_buff *skb);
 void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 			 u16 win_start, u16 win_size);
 void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid);
+void sc23xx_rx_ba_skip(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
+		       u16 seq_num, bool filtered);
+void sc23xx_reorder_purge(struct sc23xx_sta *sta);
 void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb);
 int sc23xx_tx_prepare(struct sc23xx_vif *vif, struct sk_buff *skb);
 void sc23xx_free_txrx_buffers(struct sc23xx_dev *sdev);

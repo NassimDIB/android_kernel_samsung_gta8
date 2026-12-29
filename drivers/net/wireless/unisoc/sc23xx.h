@@ -71,14 +71,19 @@ struct sc23xx_bus_ops {
 	void (*tx_kick)(struct sc23xx_dev *dev);
 };
 
+struct sc23xx_reorder_slot {
+	struct list_head frames;
+	bool complete;
+};
+
 struct sc23xx_reorder_data {
 	struct sc23xx_dev *sdev;
 	struct timer_list timer;
 	u16 win_size;
 	u16 seq_start;
-	u16 seq_last;
 	u16 buf_pos;
-	struct list_head *buf;
+	u16 used;
+	struct sc23xx_reorder_slot *buf;
 };
 
 struct sc23xx_sta {
