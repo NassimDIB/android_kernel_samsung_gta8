@@ -1001,6 +1001,7 @@ static int sdiohal_suspend(struct device *dev)
 			if (ret != 0) {
 				pr_info("[%s] chn:%d suspend fail\n",
 					__func__, chn);
+				sdio_record_power_notify(false);
 				atomic_set(&p_data->flag_suspending, 0);
 				mdbg_device_unlock_notify();
 				return ret;
@@ -1021,6 +1022,7 @@ static int sdiohal_suspend(struct device *dev)
 
 	if (g_match_config && g_match_config->unisoc_wcn_slp) {
 		if (unlikely(!sdio_wait_pub_int_done())) {
+			sdio_record_power_notify(false);
 			pr_err("[%s]PUB int xmit_lock:%d\n", __func__,
 					mutex_is_locked(&p_data->xmit_lock));
                         goto power_notify;
@@ -1071,6 +1073,12 @@ fail_to_suspend:
     }
     atomic_set(&p_data->flag_suspending, 1);
     atomic_set(&p_data->flag_resume, 1);
+	/*
+	 * The TX thread may have started waiting for the resume meanwhile:
+	 * no .resume follows a failed .suspend, and the handshake below
+	 * needs that thread.
+	 */
+	wake_up_all(&p_data->resume_waitq);
 
 power_notify:
 	for (chn = chn - 1; chn >= 0; chn--) {
