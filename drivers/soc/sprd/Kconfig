@@ -17,23 +17,4 @@ config TARGET_UMS512_1H10
 	  Enable the Galaxy Tab A8 specific parts of the vendor power,
 	  Type-C and charging drivers.
 
-config GTA8_BRINGUP
-	bool "Galaxy Tab A8 bring-up safety nets"
-	depends on ARCH_SPRD
-	help
-	  Aids used while the Galaxy Tab A8 (SM-X200) port is tested from a
-	  recovery image next to the stock system: the gta8_hide_parts= and
-	  gta8_rpmb= command line filters that keep a test userspace away
-	  from the stock partitions and from the eMMC RPMB, the gta8.kmax=
-	  restart delay, and a trace of init exiting.
-
-	  Not meant for a production kernel. If unsure, say N.
-
-config GTA8_SLPDBG
-	bool "UMS512 sleep-condition register report"
-	depends on GTA8_BRINGUP && PM_SLEEP
-	help
-	  Read-only snapshot of the AP/AON/PMU registers that condition deep
-	  sleep, taken at the syscore stage of suspend and printed on resume.
-
 endmenu

@@ -143,15 +143,6 @@ static int sc27xx_restart(struct sys_off_data *off_data)
 	else
 		reboot_mode = HWRST_STATUS_NORMAL;
 
-	/*
-	 * Bring-up builds run from the recovery partition: a reboot to
-	 * recovery or to the bootloader would loop on the test image.
-	 */
-	if (IS_ENABLED(CONFIG_GTA8_BRINGUP) && reboot_mode != HWRST_STATUS_NORMAL) {
-		pr_warn("gta8: reboot mode %#x forced to normal\n", reboot_mode);
-		reboot_mode = HWRST_STATUS_NORMAL;
-	}
-
 	regmap_update_bits(data->regmap, data->regs->rst_sts_reg,
 			   HWRST_STATUS_MASK, reboot_mode);
 

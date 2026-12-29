@@ -1006,19 +1006,6 @@ config FAST_CHARGER_SC2730
 	  Say Y here to enable support for fast charging with SC2730
 	  PMIC chips.
 
-config GTA8_FGU_RO
-	tristate "Galaxy Tab A8 read-only SC2730 fuel gauge"
-	depends on MFD_SC27XX_PMIC
-	help
-	  Say Y here to read the SC2730 fuel gauge of the Samsung Galaxy Tab A8
-	  (SM-X200): voltage, current, coulomb counter and the capacity saved
-	  by the vendor kernel. They are logged and, unless gta8_fgu_ro.expose=0
-	  is given, shown as the "battery" and "usb" power supplies.
-
-	  The driver only reads the gauge. Its power supplies have no writable
-	  property and it never writes to the PMIC, so the vendor kernel finds
-	  the gauge as it left it.
-
 config FUEL_GAUGE_STC3117
        tristate "STMicroelectronics STC3117 fuel gauge driver"
        depends on CRC8

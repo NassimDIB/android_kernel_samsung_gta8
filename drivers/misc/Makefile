@@ -78,6 +78,5 @@ obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_PKVM_SMC_FILTER)	+= pkvm-smc/
 obj-$(CONFIG_PKVM_IOMMU_TEMPLATE)  += pkvm-iommu-temp/
-obj-$(CONFIG_GTA8_CAMPROBE)	+= gta8_camprobe.o
 obj-$(CONFIG_SEC_GRDM)	+= sec_grdm.o
 obj-$(CONFIG_SPRD_CAMERA)	+= sprd_camera/

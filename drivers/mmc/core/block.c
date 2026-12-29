@@ -49,7 +49,6 @@
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sd.h>
 #include <trace/hooks/mmc.h>
-#include <linux/regulator/consumer.h>
 
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
@@ -64,9 +63,6 @@
 #include "mmc_ops.h"
 #include "quirks.h"
 #include "sd_ops.h"
-#ifdef CONFIG_GTA8_BRINGUP
-#include "gta8_rpmb_filter.h"
-#endif
 
 MODULE_ALIAS("mmc:block");
 #ifdef MODULE_PARAM_PREFIX
@@ -89,52 +85,6 @@ MODULE_ALIAS("mmc:block");
 #define CHECK_SIZE_ALIGNED(val) IS_ALIGNED((val), sizeof(struct rpmb_frame))
 
 static DEFINE_MUTEX(block_mutex);
-
-#ifdef CONFIG_GTA8_BRINGUP
-/*
- * Bring-up safety net: raw ioctl commands aimed at the internal eMMC are
- * filtered unless gta8_rpmb=rw is given. See gta8_rpmb_filter.h.
- */
-static enum gta8_rpmb_mode gta8_rpmb_mode __ro_after_init = GTA8_RPMB_RO;
-
-static int __init gta8_rpmb_setup(char *str)
-{
-	if (!strcmp(str, "rw")) {
-		gta8_rpmb_mode = GTA8_RPMB_RW;
-	} else if (!strcmp(str, "ro")) {
-		gta8_rpmb_mode = GTA8_RPMB_RO;
-	} else {
-		if (strcmp(str, "off"))
-			pr_warn("gta8_rpmb: unknown mode '%s', using 'off'\n",
-				str);
-		gta8_rpmb_mode = GTA8_RPMB_OFF;
-	}
-	return 1;
-}
-__setup("gta8_rpmb=", gta8_rpmb_setup);
-
-static const char *gta8_rpmb_mode_name(void)
-{
-	switch (gta8_rpmb_mode) {
-	case GTA8_RPMB_RW:
-		return "rw (UNFILTERED)";
-	case GTA8_RPMB_RO:
-		return "ro (RPMB reads only, raw eMMC ioctl restricted)";
-	default:
-		return "off (no RPMB access, raw eMMC ioctl restricted)";
-	}
-}
-
-static bool gta8_rpmb_filter_active(struct mmc_card *card)
-{
-	return gta8_rpmb_mode != GTA8_RPMB_RW && card && mmc_card_mmc(card);
-}
-#else
-static inline bool gta8_rpmb_filter_active(struct mmc_card *card)
-{
-	return false;
-}
-#endif
 
 /*
  * The defaults come from config options but can be overriden by module
@@ -375,14 +325,6 @@ static ssize_t force_ro_store(struct device *dev, struct device_attribute *attr,
 		goto out;
 	}
 
-	if (!set && gta8_rpmb_filter_active(md->queue.card)) {
-		pr_warn_ratelimited("gta8_rpmb: %s: refused force_ro=0 from %s[%d]\n",
-				    dev_to_disk(dev)->disk_name, current->comm,
-				    task_pid_nr(current));
-		ret = -EPERM;
-		goto out;
-	}
-
 	set_disk_ro(dev_to_disk(dev), set || md->read_only);
 	ret = count;
 out:
@@ -535,59 +477,6 @@ static int mmc_blk_ioctl_copy_to_user(struct mmc_ioc_cmd __user *ic_ptr,
 
 	return 0;
 }
-
-#ifdef CONFIG_GTA8_BRINGUP
-/*
- * Every command of a sequence is checked before the first one is issued, so
- * a refused sequence has no effect on the card at all.
- */
-static int gta8_mmc_ioc_filter(struct mmc_card *card,
-			       struct mmc_blk_ioc_data **idatas,
-			       unsigned int count, bool rpmb)
-{
-	unsigned int i;
-
-	if (!gta8_rpmb_filter_active(card))
-		return 0;
-
-	for (i = 0; i < count; i++) {
-		struct mmc_blk_ioc_data *idata = idatas[i];
-		struct gta8_ioc_view v = {
-			.opcode = idata->ic.opcode,
-			.arg = idata->ic.arg,
-			.write_flag = idata->ic.write_flag,
-			.blksz = idata->ic.blksz,
-			.blocks = idata->ic.blocks,
-			.is_acmd = idata->ic.is_acmd,
-			.buf = idata->buf,
-			.buf_bytes = idata->buf_bytes,
-		};
-		const char *why = gta8_ioc_check(gta8_rpmb_mode, rpmb, &v);
-
-		if (!why)
-			continue;
-
-		pr_warn_ratelimited("gta8_rpmb: %s: refused %s ioctl %u/%u from %s[%d]: CMD%u arg=0x%08x write_flag=0x%x blksz=%u blocks=%u req=0x%04x: %s\n",
-				    mmc_hostname(card->host),
-				    rpmb ? "RPMB" : "raw", i + 1, count,
-				    current->comm, task_pid_nr(current),
-				    v.opcode, v.arg, v.write_flag, v.blksz,
-				    v.blocks,
-				    rpmb ? gta8_rpmb_req_type(&v) & 0xffff : 0,
-				    why);
-		return -EPERM;
-	}
-
-	return 0;
-}
-#else
-static inline int gta8_mmc_ioc_filter(struct mmc_card *card,
-				      struct mmc_blk_ioc_data **idatas,
-				      unsigned int count, bool rpmb)
-{
-	return 0;
-}
-#endif
 
 static int __mmc_blk_ioctl_cmd(struct mmc_card *card, struct mmc_blk_data *md,
 			       struct mmc_blk_ioc_data **idatas, int i)
@@ -798,11 +687,6 @@ static int mmc_blk_ioctl_cmd(struct mmc_blk_data *md,
 		goto cmd_done;
 	}
 
-	idatas[0] = idata;
-	err = gta8_mmc_ioc_filter(card, idatas, 1, rpmb);
-	if (err)
-		goto cmd_done;
-
 	/*
 	 * Dispatch the ioctl() into the block request queue.
 	 */
@@ -875,9 +759,6 @@ static int mmc_blk_ioctl_multi_cmd(struct mmc_blk_data *md,
 		goto cmd_err;
 	}
 
-	err = gta8_mmc_ioc_filter(card, idata, n, rpmb);
-	if (err)
-		goto cmd_err;
 
 	/*
 	 * Dispatch the ioctl()s into the block request queue.
@@ -1239,17 +1120,6 @@ static void mmc_blk_issue_drv_op(struct mmc_queue *mq, struct request *req)
 	mq_rq = req_to_mmc_queue_req(req);
 	rpmb_ioctl = (mq_rq->drv_op == MMC_DRV_OP_IOCTL_RPMB);
 
-	/*
-	 * Backstop for the checks done at ioctl entry; it also covers frames
-	 * routed from inside the kernel through the RPMB subsystem.
-	 */
-	if (mq_rq->drv_op == MMC_DRV_OP_IOCTL || rpmb_ioctl) {
-		ret = gta8_mmc_ioc_filter(card, mq_rq->drv_op_data,
-					  mq_rq->ioc_count, rpmb_ioctl);
-		if (ret)
-			goto out;
-	}
-
 	switch (mq_rq->drv_op) {
 	case MMC_DRV_OP_IOCTL:
 		if (card->ext_csd.cmdq_en) {
@@ -1301,7 +1171,6 @@ static void mmc_blk_issue_drv_op(struct mmc_queue *mq, struct request *req)
 		ret = -EINVAL;
 		break;
 	}
-out:
 	mq_rq->drv_op_result = ret;
 	blk_mq_end_request(req, ret ? BLK_STS_IOERR : BLK_STS_OK);
 }
@@ -2030,63 +1899,6 @@ static inline bool mmc_blk_cmd_started(struct mmc_blk_request *brq)
  *	3. try to reset the card
  *	4. read one sector at a time
  */
-#ifdef CONFIG_GTA8_BRINGUP
-/* Bring-up diagnostic: host state when a card stops answering. */
-static void gta8_mmc_diag(struct mmc_host *host, const char *when)
-{
-	static int count;
-	char buf[160];
-	int i, n = 0;
-
-	if (count >= 4)
-		return;
-	count++;
-	pr_err("%s: diag %s: clock=%u actual=%u vdd=%u power_mode=%u width=%u timing=%u signal=%u\n",
-	       mmc_hostname(host), when, host->ios.clock, host->actual_clock,
-	       host->ios.vdd, host->ios.power_mode, host->ios.bus_width,
-	       host->ios.timing, host->ios.signal_voltage);
-	if (!IS_ERR_OR_NULL(host->supply.vmmc))
-		pr_err("%s: diag vmmc enabled=%d uV=%d\n", mmc_hostname(host),
-		       regulator_is_enabled(host->supply.vmmc),
-		       regulator_get_voltage(host->supply.vmmc));
-	if (!IS_ERR_OR_NULL(host->supply.vqmmc))
-		pr_err("%s: diag vqmmc enabled=%d uV=%d\n", mmc_hostname(host),
-		       regulator_is_enabled(host->supply.vqmmc),
-		       regulator_get_voltage(host->supply.vqmmc));
-	for (i = 0; i < MMC_ERR_MAX; i++)
-		n += scnprintf(buf + n, sizeof(buf) - n, " %llu",
-			       (unsigned long long)host->err_stats[i]);
-	pr_err("%s: diag err_stats:%s\n", mmc_hostname(host), buf);
-	if (host->ops->card_busy)
-		pr_err("%s: diag card_busy=%d\n", mmc_hostname(host),
-		       host->ops->card_busy(host));
-}
-
-/* Bring-up diagnostic: the core retries a failed request without a message. */
-static void gta8_mmc_diag_req(struct mmc_queue_req *mqrq, struct request *req,
-			      int err, u32 status)
-{
-	struct mmc_blk_request *brq = &mqrq->brq;
-
-	pr_err_ratelimited("%s: diag request failed: %s sector=%llu blocks=%u retries=%d sbc=%d cmd=%d/%08x data=%d stop=%d/%08x status=%d/%08x\n",
-			   req->q->disk->disk_name,
-			   rq_data_dir(req) == READ ? "read" : "write",
-			   (unsigned long long)blk_rq_pos(req),
-			   brq->data.blocks, mqrq->retries, brq->sbc.error,
-			   brq->cmd.error, brq->cmd.resp[0], brq->data.error,
-			   brq->stop.error, brq->stop.resp[0], err, status);
-}
-#else
-static inline void gta8_mmc_diag(struct mmc_host *host, const char *when)
-{
-}
-
-static inline void gta8_mmc_diag_req(struct mmc_queue_req *mqrq,
-				     struct request *req, int err, u32 status)
-{
-}
-#endif
-
 static void mmc_blk_mq_rw_recovery(struct mmc_queue *mq, struct request *req)
 {
 	int type = rq_data_dir(req) == READ ? MMC_BLK_READ : MMC_BLK_WRITE;
@@ -2105,7 +1917,6 @@ static void mmc_blk_mq_rw_recovery(struct mmc_queue *mq, struct request *req)
 	err = __mmc_send_status(card, &status, 0);
 	if (err || mmc_blk_status_error(req, status))
 		brq->data.bytes_xfered = 0;
-	gta8_mmc_diag_req(mqrq, req, err, err ? 0 : status);
 
 	mmc_retune_release(card->host);
 
@@ -2140,13 +1951,9 @@ static void mmc_blk_mq_rw_recovery(struct mmc_queue *mq, struct request *req)
 			brq->data.bytes_xfered = blocks << 9;
 	}
 
-	if (err)
-		gta8_mmc_diag(card->host, "before reset");
-
 	/* Reset if the card is in a bad state */
 	if (!mmc_host_is_spi(mq->card->host) &&
 	    err && mmc_blk_reset(md, card->host, type)) {
-		gta8_mmc_diag(card->host, "after failed reset");
 		pr_err("%s: recovery failed!\n", req->q->disk->disk_name);
 		mqrq->retries = MMC_NO_RETRIES;
 		return;
@@ -3603,11 +3410,6 @@ static struct mmc_driver mmc_driver = {
 static int __init mmc_blk_init(void)
 {
 	int res;
-
-#ifdef CONFIG_GTA8_BRINGUP
-	pr_info("gta8_rpmb: internal eMMC ioctl filter mode: %s\n",
-		gta8_rpmb_mode_name());
-#endif
 
 	res  = bus_register(&mmc_rpmb_bus_type);
 	if (res < 0) {
