@@ -875,7 +875,8 @@ int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif, bool suspended)
 	}
 	netif_addr_unlock_bh(ndev);
 
-	if (suspended && !*count) {
+	/* the firmware rejects an empty list */
+	if (!*count) {
 		kfree_skb(skb);
 		return 0;
 	}

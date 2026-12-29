@@ -63,6 +63,14 @@ static int sc23xx_open(struct net_device *ndev)
 	int ret;
 
 	ret = sc23xx_cmd_open(vif, ndev->dev_addr);
+	if (ret == -EINVAL) {
+		/*
+		 * The firmware refuses to open an interface twice. A close that
+		 * timed out leaves it open there: close it and try again.
+		 */
+		if (!sc23xx_cmd_close(vif))
+			ret = sc23xx_cmd_open(vif, ndev->dev_addr);
+	}
 	if (ret)
 		return ret;
 
@@ -100,9 +108,10 @@ static int sc23xx_close(struct net_device *ndev)
 	 */
 	sc23xx_notify_scan_done(vif, true);
 
+	/* The interface goes down whatever the firmware answers. */
 	ret = sc23xx_cmd_close(vif);
 	if (ret)
-		return ret;
+		netdev_err(ndev, "failed to close the interface: %d\n", ret);
 
 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
 	if (atomic_dec_return(&vif->sdev->open_count) == 0)
