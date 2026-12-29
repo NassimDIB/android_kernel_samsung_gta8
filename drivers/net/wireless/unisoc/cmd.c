@@ -840,12 +840,18 @@ int sc23xx_cmd_mgmt_tx(struct sc23xx_vif *vif, struct cfg80211_mgmt_tx_params *p
 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
 }
 
+/* 33:33:00:00:00:fb, the IPv6 group of multicast DNS (ff02::fb) */
+static const u8 sc23xx_mdns6_addr[ETH_ALEN] __aligned(2) = {
+	0x33, 0x33, 0x00, 0x00, 0x00, 0xfb
+};
+
 /*
  * Programs the firmware multicast filter. With @suspended set, the IPv4 groups
- * are left out: all-hosts membership queries and service discovery chatter
- * would otherwise wake the host every few seconds. IPv6 groups stay, neighbour
- * discovery and router advertisements depend on them. The firmware rejects an
- * empty list, so the filter is left alone if nothing remains.
+ * and IPv6 multicast DNS are left out: all-hosts membership queries and service
+ * discovery chatter would otherwise wake the host every few seconds. The other
+ * IPv6 groups stay, neighbour discovery and router advertisements depend on
+ * them. The firmware rejects an empty list, so the filter is left alone if
+ * nothing remains.
  */
 int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif, bool suspended)
 {
@@ -866,7 +872,8 @@ int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif, bool suspended)
 
 	netif_addr_lock_bh(ndev);
 	netdev_for_each_mc_addr(ha, ndev) {
-		if (suspended && ether_addr_is_ipv4_mcast(ha->addr))
+		if (suspended && (ether_addr_is_ipv4_mcast(ha->addr) ||
+				  ether_addr_equal(ha->addr, sc23xx_mdns6_addr)))
 			continue;
 		if (skb_tailroom(skb) < ETH_ALEN)
 			break;
