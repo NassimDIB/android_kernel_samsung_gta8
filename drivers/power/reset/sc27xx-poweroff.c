@@ -124,6 +124,8 @@ static int sc27xx_restart(struct sys_off_data *off_data)
 		reboot_mode = HWRST_STATUS_SLEEP;
 	else if (!strcmp(off_data->cmd, "bootloader"))
 		reboot_mode = HWRST_STATUS_FASTBOOT;
+	else if (!strcmp(off_data->cmd, "download"))
+		reboot_mode = HWRST_STATUS_FASTBOOT;
 	else if (!strcmp(off_data->cmd, "panic"))
 		reboot_mode = HWRST_STATUS_PANIC;
 	else if (!strcmp(off_data->cmd, "special"))
