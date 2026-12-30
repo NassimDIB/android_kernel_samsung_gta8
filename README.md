@@ -8,6 +8,14 @@ Android common kernel `android17-6.18` with the support of the Unisoc T618
 
 Only the Wi-Fi model is supported. The LTE model (SM-X205) is not.
 
+## How this was made
+
+This is vibe-coded: the port was written with heavy help from an AI coding
+assistant, by someone who is not a kernel developer, on a single tablet, with
+every change tested on the device. Read the code with that in mind. The goal is
+an official LineageOS build; reviews, patches and remarks are welcome. The
+project page is <https://github.com/NassimDIB/gta8wifi-patches>.
+
 ## Origin of the code
 
 - Android common kernel, branch `android17-6.18`.
