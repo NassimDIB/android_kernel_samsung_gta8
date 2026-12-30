@@ -114,6 +114,22 @@ static int sc23xx_close(struct net_device *ndev)
 		netdev_err(ndev, "failed to close the interface: %d\n", ret);
 
 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
+
+	/*
+	 * The firmware does not always report the end of the connection once
+	 * the interface is closed. cfg80211 would then keep believing in it and
+	 * refuse every later connection with -EALREADY, until the next boot.
+	 */
+	flush_workqueue(vif->sdev->evt_wq);
+	if (vif->state == SC23XX_STATE_CONNECTING)
+		cfg80211_connect_result(ndev, vif->bssid, NULL, 0, NULL, 0,
+					WLAN_STATUS_UNSPECIFIED_FAILURE,
+					GFP_KERNEL);
+	else if (vif->state == SC23XX_STATE_CONNECTED)
+		cfg80211_disconnected(ndev, WLAN_REASON_DEAUTH_LEAVING, NULL, 0,
+				      true, GFP_KERNEL);
+	vif->state = SC23XX_STATE_DISCONNECTED;
+
 	if (atomic_dec_return(&vif->sdev->open_count) == 0)
 		sc23xx_free_txrx_buffers(vif->sdev);
 
